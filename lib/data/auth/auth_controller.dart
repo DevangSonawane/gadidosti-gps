@@ -12,6 +12,7 @@ class AppUser {
     required this.email,
     required this.phone,
     required this.role,
+    this.pagePermissions = const [],
   });
 
   factory AppUser.fromJson(Map<String, dynamic> j) => AppUser(
@@ -20,6 +21,7 @@ class AppUser {
     email: j['email']?.toString() ?? '',
     phone: j['phone']?.toString() ?? '',
     role: j['role']?.toString() ?? '',
+    pagePermissions: parsePermissions(j['page_permissions']),
   );
 
   final String id;
@@ -28,12 +30,38 @@ class AppUser {
   final String phone;
   final String role;
 
+  /// Admin-dashboard pages granted to staff/gps_owner (e.g. `["tracking"]`).
+  final List<String> pagePermissions;
+
+  /// Roles that can ever use Live Tracking.
+  static const trackingRoles = {'admin', 'staff', 'gps_owner'};
+
+  bool get isGpsOwner => role == 'gps_owner';
+  bool get isTrackingRole => trackingRoles.contains(role);
+
+  /// Admins see every page; staff/gps_owner need `tracking` granted.
+  bool get hasTrackingAccess =>
+      role == 'admin' || pagePermissions.contains('tracking');
+
+  /// `PATCH …/link-truck` is admin/staff only — gps_owner sees it read-only.
+  bool get canLinkTrucks => role == 'admin' || role == 'staff';
+
+  AppUser copyWith({List<String>? pagePermissions}) => AppUser(
+    id: id,
+    name: name,
+    email: email,
+    phone: phone,
+    role: role,
+    pagePermissions: pagePermissions ?? this.pagePermissions,
+  );
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
     'email': email,
     'phone': phone,
     'role': role,
+    'page_permissions': pagePermissions,
   };
 
   String get displayName => name.trim().isEmpty ? 'Fleet admin' : name.trim();
@@ -98,8 +126,22 @@ class AuthController extends ChangeNotifier {
     if (access.isEmpty) {
       throw const ApiException('Login failed. Please try again.');
     }
-    _tokens = _Tokens(access, tokens['refresh_token']?.toString() ?? '');
-    _user = AppUser.fromJson(_map(data['user']));
+    final refresh = tokens['refresh_token']?.toString() ?? '';
+    final user = AppUser.fromJson(_map(data['user']));
+    if (!user.isTrackingRole) {
+      // Clients, drivers and brokers use the main Gadidost app instead.
+      if (refresh.isNotEmpty) {
+        try {
+          await api.logout(refresh);
+        } catch (_) {}
+      }
+      throw const ApiException(
+        'This app is for GPS owners. Use the Gadidost app for bookings and trips.',
+        statusCode: 403,
+      );
+    }
+    _tokens = _Tokens(access, refresh);
+    _user = user;
     _demo = false;
     signOutReason = null;
     await _persist();
@@ -115,6 +157,7 @@ class AuthController extends ChangeNotifier {
       email: 'demo@gadidost.com',
       phone: '',
       role: 'gps_owner',
+      pagePermissions: ['tracking'],
     );
     notifyListeners();
   }
@@ -142,11 +185,46 @@ class AuthController extends ChangeNotifier {
       final res = await authorized(api.profile);
       final u = _map(_map(res['data'])['user']);
       if (u.isNotEmpty) {
-        _user = AppUser.fromJson(u);
+        final fresh = AppUser.fromJson(u);
+        // The profile endpoint may not echo page_permissions; keep ours then.
+        _user = u.containsKey('page_permissions')
+            ? fresh
+            : fresh.copyWith(pagePermissions: _user?.pagePermissions);
         await _persist();
         notifyListeners();
       }
     } catch (_) {}
+  }
+
+  /// Re-check Live Tracking access after an admin grants it: refresh the
+  /// profile, and if that doesn't say, probe the tracking endpoint itself.
+  /// Returns true once access is confirmed.
+  Future<bool> checkTrackingAccess() async {
+    if (_demo) return _user?.hasTrackingAccess ?? false;
+    await refreshProfile();
+    if (_user?.hasTrackingAccess ?? false) return true;
+    try {
+      await authorized(api.devices);
+      _setTracking(true);
+      return true;
+    } on ApiException catch (e) {
+      if (e.isForbidden) _setTracking(false);
+      return false;
+    }
+  }
+
+  /// The tracking endpoint answered 403 — the page was taken away.
+  void markTrackingRevoked() => _setTracking(false);
+
+  void _setTracking(bool granted) {
+    final u = _user;
+    if (u == null || u.role == 'admin') return;
+    if (u.hasTrackingAccess == granted) return;
+    final pages = [...u.pagePermissions.where((p) => p != 'tracking')];
+    if (granted) pages.add('tracking');
+    _user = u.copyWith(pagePermissions: pages);
+    _persist();
+    notifyListeners();
   }
 
   /// Run an authenticated call; on 401 refresh tokens once and retry.
@@ -201,6 +279,24 @@ class AuthController extends ChangeNotifier {
       }),
     );
   }
+}
+
+/// `page_permissions` may arrive as a JSON array or a JSON-encoded string.
+List<String> parsePermissions(Object? v) {
+  if (v is List) return [for (final x in v) x.toString()];
+  if (v is String && v.trim().isNotEmpty) {
+    try {
+      final d = jsonDecode(v);
+      if (d is List) return [for (final x in d) x.toString()];
+    } catch (_) {
+      return v
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+  }
+  return const [];
 }
 
 Map<String, dynamic> _map(Object? v) =>

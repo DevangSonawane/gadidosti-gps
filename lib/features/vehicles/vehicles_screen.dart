@@ -8,6 +8,7 @@ import '../../core/network/api_client.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_widgets.dart';
 import '../../core/widgets/truck_svg.dart';
+import '../../data/auth/auth_controller.dart';
 import '../../data/fleet.dart' show VehicleStatus, fleetNow;
 import '../../data/tracking/fleet_source.dart';
 import '../../data/tracking/tracked_vehicle.dart';
@@ -178,6 +179,8 @@ class _VehiclesScreenState extends State<VehiclesScreen> {
                               ? 'Connecting to GPS…'
                               : err != null && hasData
                               ? 'Offline · last synced ${timeAgo(src.lastSync).toLowerCase()}'
+                              : (auth.user?.isGpsOwner ?? false)
+                              ? '$total assigned to you · $moving moving'
                               : '$moving of $total on the move',
                           style: const TextStyle(
                             fontSize: 14,
@@ -212,7 +215,11 @@ class _VehiclesScreenState extends State<VehiclesScreen> {
           else if (!hasData)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: _FullState(error: err, onRetry: src.refresh),
+              child: _FullState(
+                error: err,
+                onRetry: src.refresh,
+                isOwner: auth.user?.isGpsOwner ?? false,
+              ),
             )
           else ...[
             SliverPersistentHeader(
@@ -767,21 +774,33 @@ class _Skeleton extends StatelessWidget {
 }
 
 class _FullState extends StatelessWidget {
-  const _FullState({required this.error, required this.onRetry});
+  const _FullState({
+    required this.error,
+    required this.onRetry,
+    required this.isOwner,
+  });
 
   final ApiException? error;
   final Future<void> Function() onRetry;
+  final bool isOwner;
 
   @override
   Widget build(BuildContext context) {
     final e = error;
     final forbidden = e?.isForbidden ?? false;
     final (IconData icon, String title, String body) = e == null
-        ? (
-            LucideIcons.satellite,
-            'No GPS devices yet',
-            'Trackers on your Gadidost account will appear here as soon as they report in.',
-          )
+        ? isOwner
+              ? (
+                  LucideIcons.truck,
+                  'No vehicles assigned yet',
+                  'Your Gadidost admin hasn’t given you any trackers yet. '
+                      'They’ll show up here as soon as they do.',
+                )
+              : (
+                  LucideIcons.satellite,
+                  'No GPS devices yet',
+                  'Trackers on your Gadidost account will appear here as soon as they report in.',
+                )
         : forbidden
         ? (
             LucideIcons.shield_off,
@@ -823,12 +842,12 @@ class _FullState extends StatelessWidget {
               color: AppColors.textSecondary,
             ),
           ),
-          if (e != null && !forbidden) ...[
+          if (!forbidden && (e != null || isOwner)) ...[
             const SizedBox(height: 20),
             SizedBox(
-              width: 160,
+              width: 170,
               child: SecondaryButton(
-                label: 'Try again',
+                label: e == null ? 'Check again' : 'Try again',
                 icon: LucideIcons.refresh_cw,
                 onPressed: onRetry,
               ),

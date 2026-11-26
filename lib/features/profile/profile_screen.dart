@@ -195,7 +195,12 @@ class ProfileScreen extends StatelessWidget {
             IntrinsicHeight(
               child: Row(
                 children: [
-                  _Stat(value: '${src.vehicles.length}', label: 'GPS devices'),
+                  _Stat(
+                    value: '${src.vehicles.length}',
+                    label: (user?.isGpsOwner ?? false)
+                        ? 'Assigned'
+                        : 'GPS devices',
+                  ),
                   const VerticalDivider(width: 1),
                   _Stat(value: '${src.linkedCount}', label: 'Linked trucks'),
                   const VerticalDivider(width: 1),
@@ -248,10 +253,17 @@ class ProfileScreen extends StatelessWidget {
             ),
             _Row(
               icon: LucideIcons.shield_check,
-              title: 'Access',
-              trailing: 'Live Tracking',
-              last: true,
+              title: 'Page access',
+              trailing: _pages(user),
+              last: !(user?.isGpsOwner ?? false),
             ),
+            if (user?.isGpsOwner ?? false)
+              const _Row(
+                icon: LucideIcons.cpu,
+                title: 'Device access',
+                trailing: 'Managed by admin',
+                last: true,
+              ),
           ],
         ),
         const _Label('Support'),
@@ -311,6 +323,19 @@ class ProfileScreen extends StatelessWidget {
       ],
     );
   }
+}
+
+String _pages(AppUser? u) {
+  if (u == null) return '—';
+  if (u.role == 'admin') return 'All pages';
+  const names = {
+    'tracking': 'Live Tracking',
+    'trucks': 'Trucks',
+    'users': 'Users',
+    'bookings': 'Bookings',
+  };
+  final list = [for (final p in u.pagePermissions) names[p] ?? p];
+  return list.isEmpty ? 'None' : list.join(', ');
 }
 
 class _Group extends StatelessWidget {

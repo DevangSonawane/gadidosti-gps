@@ -5,6 +5,7 @@ import 'core/theme/app_theme.dart';
 import 'data/auth/auth_controller.dart';
 import 'data/tracking/fleet_source.dart';
 import 'features/auth/login_screen.dart';
+import 'features/auth/no_access_screen.dart';
 import 'features/shell/home_shell.dart';
 
 Future<void> main() async {
@@ -44,14 +45,15 @@ class _Root extends StatefulWidget {
   State<_Root> createState() => _RootState();
 }
 
+enum _Stage { login, noAccess, app }
+
 class _RootState extends State<_Root> {
-  bool _signedIn = auth.isSignedIn;
-  bool _wasLive = false;
+  late _Stage _stage = _stageNow();
 
   @override
   void initState() {
     super.initState();
-    if (_signedIn) _start();
+    _enter(_stage);
     auth.addListener(_onAuth);
   }
 
@@ -61,35 +63,48 @@ class _RootState extends State<_Root> {
     super.dispose();
   }
 
-  void _start() {
-    _wasLive = !auth.isDemo;
-    startFleet(demo: auth.isDemo);
-    if (!auth.isDemo) auth.refreshProfile();
+  _Stage _stageNow() {
+    if (!auth.isSignedIn) return _Stage.login;
+    return (auth.user?.hasTrackingAccess ?? false)
+        ? _Stage.app
+        : _Stage.noAccess;
+  }
+
+  void _enter(_Stage s) {
+    switch (s) {
+      case _Stage.app:
+        startFleet(demo: auth.isDemo);
+        if (!auth.isDemo) auth.refreshProfile();
+      case _Stage.noAccess:
+        stopFleet();
+        // A restored session may predate a fresh grant — check quietly.
+        auth.checkTrackingAccess();
+      case _Stage.login:
+        stopFleet();
+    }
   }
 
   void _onAuth() {
-    final now = auth.isSignedIn;
-    if (now == _signedIn) return;
-    if (now) {
-      _start();
-    } else {
-      stopFleet();
-    }
+    final next = _stageNow();
+    if (next == _stage) return;
+    _enter(next);
     // Pop any pushed routes (detail screens) before swapping roots.
     Navigator.of(context).popUntil((r) => r.isFirst);
-    setState(() => _signedIn = now);
+    setState(() => _stage = next);
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 350),
-      child: _signedIn
-          ? HomeShell(key: ValueKey(_wasLive))
-          : LoginScreen(
-              key: const ValueKey('login'),
-              notice: auth.signOutReason,
-            ),
+      child: switch (_stage) {
+        _Stage.app => HomeShell(key: ValueKey('app-${auth.isDemo}')),
+        _Stage.noAccess => const NoAccessScreen(key: ValueKey('no-access')),
+        _Stage.login => LoginScreen(
+          key: const ValueKey('login'),
+          notice: auth.signOutReason,
+        ),
+      },
     );
   }
 }

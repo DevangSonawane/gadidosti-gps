@@ -9,6 +9,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_widgets.dart';
 import '../../core/widgets/map_tiles.dart';
 import '../../core/widgets/truck_svg.dart';
+import '../../data/auth/auth_controller.dart';
 import '../../data/fleet.dart' show VehicleStatus, fleetNow;
 import '../../data/tracking/fleet_source.dart';
 import '../../data/tracking/tracked_vehicle.dart';
@@ -42,6 +43,12 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   void initState() {
     super.initState();
     _ticker = createTicker((_) {
+      if (_src.byId(widget.id) == null) {
+        // Device was un-assigned (backend now answers 404 for it).
+        _ticker.stop();
+        setState(() {});
+        return;
+      }
       final f = _src.fix(_v, fleetNow);
       if (_mapReady && f.pos != null) _map.move(f.pos!, _map.camera.zoom);
       setState(() {});
@@ -99,6 +106,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_src.byId(widget.id) == null) return const _Unassigned();
     final v = _v;
     final f = _src.fix(v, fleetNow);
     final top = MediaQuery.paddingOf(context).top;
@@ -291,6 +299,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
                     const _SectionLabel('Linked truck'),
                     _LinkedTruck(
                       vehicle: v,
+                      editable: auth.user?.canLinkTrucks ?? false,
                       onEdit: _editLink,
                       onUnlink: _unlink,
                     ),
@@ -443,6 +452,66 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   }
 }
 
+/// Shown when the device stops being granted to this account mid-view.
+class _Unassigned extends StatelessWidget {
+  const _Unassigned();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: RoundIconButton(
+                  icon: LucideIcons.arrow_left,
+                  onTap: () => Navigator.of(context).pop(),
+                ),
+              ),
+              const Spacer(),
+              const Icon(
+                LucideIcons.eye_off,
+                size: 32,
+                color: AppColors.textTertiary,
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'No longer assigned to you',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.text,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Your Gadidost admin has removed your access to this tracker.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  height: 1.45,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              const Spacer(flex: 2),
+              SecondaryButton(
+                label: 'Back to vehicles',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _NoPosition extends StatelessWidget {
   const _NoPosition();
 
@@ -472,11 +541,15 @@ class _NoPosition extends StatelessWidget {
 class _LinkedTruck extends StatelessWidget {
   const _LinkedTruck({
     required this.vehicle,
+    required this.editable,
     required this.onEdit,
     required this.onUnlink,
   });
 
   final TrackedVehicle vehicle;
+
+  /// Only admin/staff may call link-truck; gps_owner sees it read-only.
+  final bool editable;
   final VoidCallback onEdit;
   final VoidCallback onUnlink;
 
@@ -515,9 +588,12 @@ class _LinkedTruck extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               Text(
-                v.isLinked
-                    ? 'This tracker reports as this truck'
-                    : 'Link it by the truck’s registration',
+                switch ((v.isLinked, editable)) {
+                  (true, true) => 'This tracker reports as this truck',
+                  (true, false) => 'Recorded by your Gadidost admin',
+                  (false, true) => 'Link it by the truck’s registration',
+                  (false, false) => 'Your admin hasn’t recorded a truck yet',
+                },
                 style: const TextStyle(
                   fontSize: 13,
                   color: AppColors.textSecondary,
@@ -526,7 +602,9 @@ class _LinkedTruck extends StatelessWidget {
             ],
           ),
         ),
-        if (v.isLinked)
+        if (!editable)
+          const SizedBox.shrink()
+        else if (v.isLinked)
           PopupMenuButton<String>(
             position: PopupMenuPosition.under,
             onSelected: (s) => s == 'change' ? onEdit() : onUnlink(),

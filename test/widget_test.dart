@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gadidostgps/data/auth/auth_controller.dart';
 import 'package:gadidostgps/data/fleet.dart';
 import 'package:gadidostgps/data/tracking/tracked_vehicle.dart';
 import 'package:gadidostgps/main.dart';
@@ -91,6 +92,43 @@ void main() {
       expect(d!.imei, '9');
       expect(d.position, isNull);
       expect(d.status, VehicleStatus.offline);
+    });
+  });
+
+  group('GPS owner access (GPS_OWNER_FULL_FLOW.md)', () {
+    AppUser user(String role, Object? pages) => AppUser.fromJson({
+      'id': '1',
+      'name': 'Harsh',
+      'email': 'gps@gmail.com',
+      'role': role,
+      'page_permissions': pages,
+    });
+
+    test('gps_owner needs the tracking page granted', () {
+      expect(user('gps_owner', null).hasTrackingAccess, isFalse);
+      expect(user('gps_owner', <String>[]).hasTrackingAccess, isFalse);
+      expect(user('gps_owner', ['tracking']).hasTrackingAccess, isTrue);
+      expect(user('gps_owner', '["tracking"]').hasTrackingAccess, isTrue);
+    });
+
+    test('admin always has access; only admin/staff can link trucks', () {
+      expect(user('admin', null).hasTrackingAccess, isTrue);
+      expect(user('admin', null).canLinkTrucks, isTrue);
+      expect(user('staff', ['tracking']).canLinkTrucks, isTrue);
+      expect(user('gps_owner', ['tracking']).canLinkTrucks, isFalse);
+    });
+
+    test('non-tracking roles are rejected', () {
+      expect(user('client', null).isTrackingRole, isFalse);
+      expect(user('driver', null).isTrackingRole, isFalse);
+      expect(user('gps_owner', null).isTrackingRole, isTrue);
+    });
+
+    test('permissions survive a save/restore round trip', () {
+      final u = user('gps_owner', ['tracking']);
+      final back = AppUser.fromJson(u.toJson());
+      expect(back.pagePermissions, ['tracking']);
+      expect(back.isGpsOwner, isTrue);
     });
   });
 }

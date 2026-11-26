@@ -140,6 +140,8 @@ class LiveFleetSource extends FleetSource with WidgetsBindingObserver {
       _lastSync = DateTime.now();
     } on ApiException catch (e) {
       _error = e;
+      // Live Tracking page was revoked by an admin.
+      if (e.isForbidden) auth.markTrackingRevoked();
     } finally {
       _inFlight = false;
       _loading = false;
@@ -199,9 +201,23 @@ class LiveFleetSource extends FleetSource with WidgetsBindingObserver {
     return [...h, _lerp(m, now)];
   }
 
+  /// Returns null if the device is no longer granted to this account — the
+  /// backend answers 404 (never 403) for devices outside a gps_owner's set.
   @override
   Future<TrackedVehicle?> refreshOne(TrackedVehicle v) async {
-    final res = await auth.authorized((t) => api.deviceByImei(t, v.imei));
+    final Map<String, dynamic> res;
+    try {
+      res = await auth.authorized((t) => api.deviceByImei(t, v.imei));
+    } on ApiException catch (e) {
+      if (!e.isNotFound) rethrow;
+      _vehicles = [
+        for (final x in _vehicles)
+          if (x.id != v.id) x,
+      ];
+      _motion.remove(v.id);
+      notifyListeners();
+      return null;
+    }
     final fresh = parseDevice(res);
     if (fresh != null) {
       _ingest([for (final x in _vehicles) x.id == fresh.id ? fresh : x]);
