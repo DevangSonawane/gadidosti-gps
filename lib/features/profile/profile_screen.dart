@@ -284,7 +284,10 @@ class ProfileScreen extends StatelessWidget {
             _Row(
               icon: LucideIcons.file_text,
               title: 'Terms & privacy',
-              onTap: () => showComingSoon(context, 'Terms & privacy'),
+              onTap: () => openLink(
+                context,
+                Uri.parse('https://gadidost.com/terms-and-conditions'),
+              ),
               last: true,
             ),
           ],

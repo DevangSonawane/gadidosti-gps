@@ -901,8 +901,8 @@ class _VehicleCard extends StatelessWidget {
                   const SizedBox(width: 8),
                 ] else if (pos != null) ...[
                   _CardAction(
-                    icon: LucideIcons.external_link,
-                    label: 'Maps',
+                    icon: LucideIcons.map,
+                    tooltip: 'Open in Maps',
                     onTap: () =>
                         openLink(context, mapsUri(pos.latitude, pos.longitude)),
                   ),
@@ -941,45 +941,55 @@ class _VehicleCard extends StatelessWidget {
 class _CardAction extends StatelessWidget {
   const _CardAction({
     required this.icon,
-    required this.label,
+    this.label,
+    this.tooltip,
     required this.onTap,
     this.active = false,
   });
 
   final IconData icon;
-  final String label;
+  final String? label;
+  final String? tooltip;
   final VoidCallback onTap;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
     final fg = active ? AppColors.brandInk : AppColors.text;
+    final iconWidget = Icon(icon, size: 16, color: fg);
+    final message = tooltip ?? label;
+    final child = SizedBox(
+      height: 44,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: label == null ? 12 : 14),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            iconWidget,
+            if (label != null) ...[
+              const SizedBox(width: 6),
+              Text(
+                label!,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
     return Material(
       color: active ? AppColors.brandTint : AppColors.fill,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
-        child: SizedBox(
-          height: 44,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Row(
-              children: [
-                Icon(icon, size: 16, color: fg),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: fg,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        child: message == null
+            ? child
+            : Tooltip(message: message, child: child),
       ),
     );
   }

@@ -418,17 +418,15 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
           ),
           child: Row(
             children: [
-              Expanded(
-                child: SecondaryButton(
-                  label: 'Maps',
-                  icon: LucideIcons.external_link,
-                  onPressed: pos == null
-                      ? () => _toast('No position reported yet')
-                      : () => openLink(
-                          context,
-                          mapsUri(pos.latitude, pos.longitude),
-                        ),
-                ),
+              SecondaryIconButton(
+                icon: LucideIcons.map,
+                tooltip: 'Open in Maps',
+                onPressed: pos == null
+                    ? () => _toast('No position reported yet')
+                    : () => openLink(
+                        context,
+                        mapsUri(pos.latitude, pos.longitude),
+                      ),
               ),
               const SizedBox(width: 12),
               Expanded(
