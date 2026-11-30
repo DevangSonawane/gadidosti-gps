@@ -1,20 +1,41 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/network/api_client.dart';
-import '../../core/theme/app_colors.dart';
-import '../../core/widgets/app_widgets.dart';
+import '../../core/prefs.dart';
+import '../../core/theme/palette.dart';
+import '../../core/widgets/app_widgets.dart' show mapsUri, openLink;
 import '../../core/widgets/map_tiles.dart';
+import '../../core/widgets/shell_widgets.dart';
 import '../../core/widgets/truck_svg.dart';
 import '../../data/auth/auth_controller.dart';
-import '../../data/fleet.dart' show VehicleStatus, fleetNow;
+import '../../data/fleet.dart' show fleetNow;
+import '../../data/reports/reports.dart';
+import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
 import '../../data/tracking/tracked_vehicle.dart';
+import '../alerts/alerts_screen.dart';
+import 'immobilize_screen.dart';
+import 'playback_screen.dart';
+import 'vehicle_widgets.dart';
 
-/// Everything the tracking API knows about one device, plus truck linking.
+const _cOdo = Color(0xFFBF59EE);
+const _cSpeed = Color(0xFFEF6190);
+const _cFuel = Color(0xFF91B417);
+const _cDist = Color(0xFF30ABE4);
+const _cPark = Color(0xFFE94646);
+const _cDur = Color(0xFF40B40D);
+
+/// One vehicle: map with five controls, a pull-up sheet (address, status
+/// since, driver, licence, ports, stats grid, linked truck) and the
+/// Playback · Alert · Share · Immobilize bar.
 class VehicleDetailScreen extends StatefulWidget {
   const VehicleDetailScreen({
     super.key,
@@ -33,7 +54,10 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     with SingleTickerProviderStateMixin {
   final _map = MapController();
   late final Ticker _ticker;
-  bool _mapReady = false;
+  bool _ready = false;
+  bool _follow = true;
+  final _frame = ValueNotifier(0);
+  double _zoom = 16.5;
   late TrackedVehicle _last = fleetSource.byId(widget.id)!;
 
   FleetSource get _src => fleetSource;
@@ -43,608 +67,730 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   void initState() {
     super.initState();
     _ticker = createTicker((_) {
-      if (_src.byId(widget.id) == null) {
-        // Device was un-assigned (backend now answers 404 for it).
-        _ticker.stop();
-        setState(() {});
-        return;
-      }
+      if (!mounted) return;
       final f = _src.fix(_v, fleetNow);
-      if (_mapReady && f.pos != null) _map.move(f.pos!, _map.camera.zoom);
-      setState(() {});
+      if (_ready && _follow && f.pos != null) {
+        _map.move(f.pos!, _map.camera.zoom);
+      }
+      // Only the marker, trail and scale bar redraw every frame; the rest
+      // of the screen (and the pull-up sheet) rebuilds on new positions.
+      _frame.value++;
     })..start();
-    // Pull the freshest copy of this device straight away.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh(quiet: true));
+    prefs.addListener(_onPrefs);
+    _src.addListener(_onPrefs);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
   }
 
   @override
   void dispose() {
+    prefs.removeListener(_onPrefs);
+    _src.removeListener(_onPrefs);
     _ticker.dispose();
+    _frame.dispose();
     super.dispose();
   }
 
-  Future<void> _refresh({bool quiet = false}) async {
+  void _onPrefs() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refresh() async {
     try {
       await _src.refreshOne(_v);
-    } on ApiException catch (e) {
-      if (!quiet && mounted) _toast(e.message);
+    } on ApiException catch (_) {
+      // Keep showing the last copy; the list poll will retry.
     }
   }
 
-  void _toast(String msg) => ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(msg)));
-
-  Future<void> _editLink() async {
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => _LinkSheet(vehicle: _v),
-    );
-    if (result != null && mounted) _toast(result);
+  void _recenter() {
+    final p = _src.fix(_v, fleetNow).pos;
+    if (p == null || !_ready) return;
+    setState(() => _follow = true);
+    _map.move(p, 16.5);
   }
 
-  Future<void> _unlink() async {
-    final v = _v;
-    final ok = await showModalBottomSheet<bool>(
-      context: context,
-      builder: (ctx) => _ConfirmSheet(
-        title: 'Unlink ${v.title}?',
-        body:
-            'Tracker ${v.deviceName} will stop showing as this truck. You can link it again any time.',
-        action: 'Unlink',
+  void _directions(LatLng? p) {
+    if (p == null) return toast(context, 'No position reported yet');
+    openLink(
+      context,
+      Uri.parse(
+        'https://www.google.com/maps/dir/?api=1&destination=${p.latitude},${p.longitude}',
       ),
     );
-    if (ok != true) return;
-    try {
-      await _src.linkTruck(v, '');
-      _toast('Tracker unlinked');
-    } on ApiException catch (e) {
-      _toast(e.message);
+  }
+
+  void _share(TrackedVehicle v, LatLng? p) {
+    if (p == null) return toast(context, 'No position reported yet');
+    SharePlus.instance.share(
+      ShareParams(
+        text:
+            '${v.title}\n${formatStamp(v.lastActivity)}\n${mapsUri(p.latitude, p.longitude)}',
+      ),
+    );
+  }
+
+  Future<void> _settings() async {
+    var geo = prefs.showGeofence;
+    var pct = prefs.showBatteryPct;
+    var volt = prefs.showBatteryVolt;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => ChoiceDialog(
+          title: 'Settings',
+          children: [
+            CheckRow(
+              label: 'Show Geofence',
+              checked: geo,
+              onTap: () => set(() => geo = !geo),
+            ),
+            CheckRow(
+              label: 'Show Battery Percentage',
+              checked: pct,
+              onTap: () => set(() => pct = !pct),
+            ),
+            CheckRow(
+              label: 'Show Battery Voltage',
+              checked: volt,
+              onTap: () => set(() => volt = !volt),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      prefs.showGeofence = geo;
+      prefs.showBatteryPct = pct;
+      prefs.showBatteryVolt = volt;
     }
   }
+
+  void _push(Widget page) =>
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
 
   @override
   Widget build(BuildContext context) {
+    final p = context.pal;
     if (_src.byId(widget.id) == null) return const _Unassigned();
     final v = _v;
     final f = _src.fix(v, fleetNow);
-    final top = MediaQuery.paddingOf(context).top;
-    final bottom = MediaQuery.paddingOf(context).bottom;
-    final demo = v.demo;
     final pos = f.pos;
+    final color = statusColor(v);
 
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark,
-      child: Scaffold(
-        backgroundColor: Colors.white,
-        body: RefreshIndicator(
-          color: AppColors.brand,
-          edgeOffset: top,
-          onRefresh: _refresh,
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
-              SliverToBoxAdapter(
-                child: SizedBox(
-                  height: 280 + top,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: pos == null
-                            ? const _NoPosition()
-                            : FlutterMap(
-                                mapController: _map,
-                                options: MapOptions(
-                                  initialCenter: pos,
-                                  initialZoom: 15,
-                                  backgroundColor: const Color(0xFFF2F3F5),
-                                  interactionOptions: const InteractionOptions(
-                                    flags: InteractiveFlag.none,
-                                  ),
-                                  onMapReady: () => _mapReady = true,
-                                ),
-                                children: [
-                                  mutedTileLayer(),
-                                  MarkerLayer(
-                                    markers: [
-                                      Marker(
-                                        point: pos,
-                                        width: 96,
-                                        height: 96,
-                                        child: Stack(
-                                          alignment: Alignment.center,
-                                          children: [
-                                            Container(
-                                              width: 88,
-                                              height: 88,
-                                              decoration: BoxDecoration(
-                                                shape: BoxShape.circle,
-                                                color: v.status.color
-                                                    .withValues(alpha: 0.12),
-                                              ),
-                                            ),
-                                            TruckSvg(
-                                              status: v.status,
-                                              width: 26,
-                                              heading: f.heading,
-                                            ),
-                                          ],
-                                        ),
+    return Scaffold(
+      appBar: ShellBar(
+        back: true,
+        title: v.title,
+        subtitle: formatStamp(v.lastActivity),
+        actions: [
+          BarAction(
+            icon: LucideIcons.settings,
+            tooltip: 'Settings',
+            onTap: _settings,
+          ),
+        ],
+      ),
+      body: LayoutBuilder(
+        builder: (context, c) {
+          const mapH = 233.0;
+          final peek = (c.maxHeight - mapH) / c.maxHeight;
+          return Stack(
+            children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: c.maxHeight - (c.maxHeight * peek) + 16,
+                child: pos == null
+                    ? ColoredBox(
+                        color: p.mapBg,
+                        child: Center(
+                          child: Text(
+                            'No position reported yet',
+                            style: TextStyle(color: p.textSecondary),
+                          ),
+                        ),
+                      )
+                    : FlutterMap(
+                        mapController: _map,
+                        options: MapOptions(
+                          initialCenter: pos,
+                          initialZoom: _zoom,
+                          minZoom: 3,
+                          maxZoom: 19,
+                          backgroundColor: p.mapBg,
+                          interactionOptions: const InteractionOptions(
+                            flags:
+                                InteractiveFlag.all & ~InteractiveFlag.rotate,
+                          ),
+                          onMapReady: () => setState(() => _ready = true),
+                          onPositionChanged: (cam, gesture) {
+                            _zoom = cam.zoom;
+                            if (gesture && _follow) {
+                              setState(() => _follow = false);
+                            }
+                          },
+                        ),
+                        children: [
+                          ...mapLayers(context),
+                          ValueListenableBuilder(
+                            valueListenable: _frame,
+                            builder: (context, _, _) =>
+                                PolylineLayer(polylines: _trail(_v)),
+                          ),
+                          ValueListenableBuilder(
+                            valueListenable: _frame,
+                            builder: (context, _, _) {
+                              final now = _src.fix(_v, fleetNow);
+                              return MarkerLayer(
+                                markers: [
+                                  Marker(
+                                    point: now.pos ?? pos,
+                                    width: 64,
+                                    height: 64,
+                                    child: Center(
+                                      child: TruckSvg(
+                                        status: _v.status,
+                                        width: 24,
+                                        heading: now.heading,
                                       ),
-                                    ],
+                                    ),
                                   ),
                                 ],
-                              ),
-                      ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: -1,
-                        height: 24,
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.vertical(
-                              top: Radius.circular(24),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        top: top + 8,
-                        left: 16,
-                        child: RoundIconButton(
-                          icon: LucideIcons.arrow_left,
-                          shadow: true,
-                          onTap: () => Navigator.of(context).pop(),
-                        ),
-                      ),
-                      Positioned(
-                        top: top + 8,
-                        right: 16,
-                        child: RoundIconButton(
-                          icon: LucideIcons.refresh_cw,
-                          shadow: true,
-                          onTap: _refresh,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                sliver: SliverList.list(
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            v.title,
-                            style: const TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.text,
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: _StatusPill(vehicle: v),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      [
-                        if (demo != null) '${demo.model} · ${demo.type}',
-                        v.isLinked
-                            ? 'Tracker ${v.deviceName}'
-                            : 'Tracker not linked to a truck',
-                      ].join('  ·  '),
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                    if (v.cached) ...[
-                      const SizedBox(height: 14),
-                      NoticeBar(
-                        text:
-                            'Live tracking is unavailable — showing last known position'
-                            '${v.lastSeenAt != null ? ' from ${formatDateTime(v.lastSeenAt)}' : ''}.',
-                      ),
-                    ],
-                    if (v.alarm != null) ...[
-                      const SizedBox(height: 10),
-                      NoticeBar(
-                        text: 'Alarm: ${v.alarm}',
-                        color: AppColors.stopped,
-                        icon: LucideIcons.bell_ring,
-                      ),
-                    ],
-                    const SizedBox(height: 22),
-                    IntrinsicHeight(
-                      child: Row(
-                        children: [
-                          _Stat(
-                            label: 'Speed',
-                            value: '${f.speed}',
-                            unit: 'km/h',
-                          ),
-                          const VerticalDivider(width: 1),
-                          _Stat(
-                            label: 'Ignition',
-                            value: switch (v.ignition) {
-                              true => 'On',
-                              false => 'Off',
-                              null => '—',
+                              );
                             },
-                          ),
-                          const VerticalDivider(width: 1),
-                          _Stat(
-                            label: 'Heading',
-                            value: compass(f.heading),
-                            unit: '${f.heading.round()}°',
                           ),
                         ],
                       ),
+              ),
+              Positioned(
+                top: 6,
+                left: 10,
+                child: ValueListenableBuilder(
+                  valueListenable: _frame,
+                  builder: (context, _, _) =>
+                      ScaleBar(metersPerPixel: _mpp(pos)),
+                ),
+              ),
+              Positioned(
+                top: 20,
+                right: 10,
+                child: Column(
+                  children: [
+                    MapFab(
+                      icon: Icons.my_location,
+                      tooltip: 'Re-centre',
+                      onTap: _recenter,
                     ),
-                    const SizedBox(height: 24),
-                    const Divider(),
-                    const _SectionLabel('Linked truck'),
-                    _LinkedTruck(
-                      vehicle: v,
-                      editable: auth.user?.canLinkTrucks ?? false,
-                      onEdit: _editLink,
-                      onUnlink: _unlink,
+                    MapFab(
+                      icon: Icons.directions,
+                      tooltip: 'Directions',
+                      onTap: () => _directions(pos),
                     ),
-                    if (demo != null) ...[
-                      const SizedBox(height: 20),
-                      const Divider(),
-                      const _SectionLabel('Driver'),
-                      _DriverRow(
-                        name: demo.driver,
-                        initials: demo.initials,
-                        phone: demo.phone,
-                      ),
-                    ],
-                    const SizedBox(height: 20),
-                    const Divider(),
-                    const _SectionLabel('Location'),
-                    _Info(
-                      icon: LucideIcons.map_pin,
-                      label: f.area != null ? 'Area' : 'Coordinates',
-                      value: f.area != null
-                          ? '${f.area} · ${demo?.route.name ?? ''}'
-                          : pos == null
-                          ? 'No position reported yet'
-                          : '${pos.latitude.toStringAsFixed(5)}, '
-                                '${pos.longitude.toStringAsFixed(5)}',
-                      action: pos == null ? null : 'Open',
-                      onAction: pos == null
-                          ? null
+                    MapFab(
+                      icon: Icons.map,
+                      tooltip: 'Open in Maps',
+                      onTap: pos == null
+                          ? () => toast(context, 'No position reported yet')
                           : () => openLink(
                               context,
                               mapsUri(pos.latitude, pos.longitude),
                             ),
                     ),
-                    _Info(
-                      icon: LucideIcons.satellite,
-                      label: 'Last GPS fix',
-                      value: v.fixTime == null
-                          ? '—'
-                          : '${formatDateTime(v.fixTime)} · ${timeAgo(v.fixTime)}',
+                    MapFab(
+                      icon: Icons.layers,
+                      tooltip: 'Map type',
+                      onTap: () => showMapTypeDialog(context),
                     ),
-                    _Info(
-                      icon: LucideIcons.refresh_cw,
-                      label: 'Last update',
-                      value: v.lastUpdate == null
-                          ? '—'
-                          : '${formatDateTime(v.lastUpdate)} · ${timeAgo(v.lastUpdate)}',
+                    MapFab(
+                      icon: Icons.directions_car,
+                      tooltip: 'Show on Live Tracking',
+                      onTap: pos == null
+                          ? () => toast(context, 'No position reported yet')
+                          : () {
+                              Navigator.of(context).pop();
+                              widget.onTrack(v);
+                            },
                     ),
-                    _Info(
-                      icon: LucideIcons.activity,
-                      label: 'Data source',
-                      value: v.cached
-                          ? 'Cached (vendor unavailable)'
-                          : _src.isDemo
-                          ? 'Demo simulation'
-                          : 'Live · Roadcast GPS',
-                      last: true,
-                    ),
-                    const SizedBox(height: 20),
-                    const Divider(),
-                    const _SectionLabel('Device'),
-                    _Info(
-                      icon: LucideIcons.cpu,
-                      label: 'Tracker name',
-                      value: v.deviceName.isEmpty ? '—' : v.deviceName,
-                    ),
-                    _Info(
-                      icon: LucideIcons.hash,
-                      label: 'IMEI',
-                      value: v.imei.isEmpty ? '—' : v.imei,
-                      action: v.imei.isEmpty ? null : 'Copy',
-                      onAction: () {
-                        Clipboard.setData(ClipboardData(text: v.imei));
-                        _toast('IMEI copied');
-                      },
-                    ),
-                    if (v.deviceType != null)
-                      _Info(
-                        icon: LucideIcons.tag,
-                        label: 'Device type',
-                        value: v.deviceType!,
-                      ),
-                    if (v.simPhone != null)
-                      _Info(
-                        icon: LucideIcons.smartphone,
-                        label: 'SIM number',
-                        value: v.simPhone!,
-                        action: 'Call',
-                        onAction: () => openLink(
-                          context,
-                          Uri(scheme: 'tel', path: v.simPhone),
-                        ),
-                      ),
-                    _Info(
-                      icon: LucideIcons.signal,
-                      label: 'Connection',
-                      value: switch (v.rawStatus?.toLowerCase()) {
-                        'online' => 'Online',
-                        'offline' => 'Offline',
-                        null || '' => 'Unknown',
-                        final s => s[0].toUpperCase() + s.substring(1),
-                      },
-                      last: true,
-                    ),
-                    const SizedBox(height: 28),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        bottomNavigationBar: Container(
-          padding: EdgeInsets.fromLTRB(16, 12, 16, bottom + 12),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(top: BorderSide(color: AppColors.line)),
-          ),
-          child: Row(
-            children: [
-              SecondaryIconButton(
-                icon: LucideIcons.map,
-                tooltip: 'Open in Maps',
-                onPressed: pos == null
-                    ? () => _toast('No position reported yet')
-                    : () => openLink(
-                        context,
-                        mapsUri(pos.latitude, pos.longitude),
-                      ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: PrimaryButton(
-                  label: 'Track live',
-                  icon: LucideIcons.navigation,
-                  onPressed: pos == null
-                      ? null
-                      : () {
-                          Navigator.of(context).pop();
-                          widget.onTrack(v);
-                        },
+              DraggableScrollableSheet(
+                initialChildSize: peek,
+                minChildSize: 0.18,
+                maxChildSize: 1,
+                builder: (context, scroll) => Container(
+                  decoration: BoxDecoration(
+                    color: p.surface2,
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(14),
+                    ),
+                  ),
+                  child: ListView(
+                    controller: scroll,
+                    padding: EdgeInsets.zero,
+                    children: _sheet(v, f, pos, color),
+                  ),
                 ),
               ),
             ],
-          ),
-        ),
+          );
+        },
+      ),
+      bottomNavigationBar: _BottomBar(
+        alertCount: v.alarm == null ? 0 : 1,
+        onPlayback: () => _push(PlaybackScreen(vehicle: v)),
+        onAlert: () => _push(AlertsScreen(vehicle: v.title)),
+        onShare: () => _share(v, pos),
+        onImmobilize: () => _push(ImmobilizeScreen(vehicle: v)),
       ),
     );
   }
-}
 
-/// Shown when the device stops being granted to this account mid-view.
-class _Unassigned extends StatelessWidget {
-  const _Unassigned();
+  double _mpp(LatLng? pos) {
+    final lat = pos?.latitude ?? 19;
+    return 156543.03392 * math.cos(lat * math.pi / 180) / math.pow(2, _zoom);
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: RoundIconButton(
-                  icon: LucideIcons.arrow_left,
-                  onTap: () => Navigator.of(context).pop(),
-                ),
-              ),
-              const Spacer(),
-              const Icon(
-                LucideIcons.eye_off,
-                size: 32,
-                color: AppColors.textTertiary,
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'No longer assigned to you',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.text,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Your Gadidost admin has removed your access to this tracker.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  height: 1.45,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              const Spacer(flex: 2),
-              SecondaryButton(
-                label: 'Back to vehicles',
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
+  List<Polyline> _trail(TrackedVehicle v) {
+    final pts = _src.trail(v, fleetNow);
+    if (pts.length < 2) return const [];
+    return [
+      Polyline(
+        points: pts,
+        strokeWidth: 4,
+        color: const Color(0xFF1E4CFF),
+        strokeCap: StrokeCap.round,
+        strokeJoin: StrokeJoin.round,
+      ),
+    ];
+  }
+
+  List<Widget> _sheet(TrackedVehicle v, LiveFix f, LatLng? pos, Color color) {
+    final p = context.pal;
+    final demo = v.demo;
+    final bucket = FleetFilter.of(v);
+    final sinceLabel = switch (bucket) {
+      FleetFilter.running => 'Running Since',
+      FleetFilter.idle => 'Idle Since',
+      FleetFilter.stop => 'Stop Since',
+      FleetFilter.inactive => 'Inactive Since',
+      _ => 'No Data Since',
+    };
+    // When the current state began. The live feed doesn't send it yet
+    // (`statusSince`, Phase 1 of the API spec), so live devices show "--";
+    // the last GPS fix is not the same thing.
+    final sinceAt = demo == null
+        ? null
+        : DateTime.now().subtract(Duration(minutes: demo.statusMinutes));
+    final phone = v.simPhone ?? demo?.phone;
+    String two(int n) => n.toString().padLeft(2, '0');
+    String hhmm(Duration d) => '${two(d.inHours)}:${two(d.inMinutes % 60)}';
+    final todayKm = todayKmOf(v);
+    final odo = odometerOf(v);
+    // Demo-only derived figures: today's running time at ~35 km/h, the rest
+    // of the day parked.
+    final now = DateTime.now();
+    final dayStart = DateTime(now.year, now.month, now.day);
+    final runToday = todayKm == null
+        ? null
+        : Duration(minutes: (todayKm / 35 * 60).round());
+    final parkToday = runToday == null
+        ? null
+        : now.difference(dayStart) - runToday;
+    final sinceLast = sinceAt == null ? null : now.difference(sinceAt);
+
+    Widget row(
+      IconData icon,
+      Widget child, {
+      Widget? trailing,
+      double h = 40,
+    }) => ConstrainedBox(
+      constraints: BoxConstraints(minHeight: h),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 3, 6, 3),
+        child: Row(
+          children: [
+            Icon(icon, size: 24, color: p.text),
+            const SizedBox(width: 14),
+            Expanded(child: child),
+            ?trailing,
+          ],
         ),
       ),
     );
-  }
-}
 
-class _NoPosition extends StatelessWidget {
-  const _NoPosition();
-
-  @override
-  Widget build(BuildContext context) => const ColoredBox(
-    color: AppColors.canvas,
-    child: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            LucideIcons.map_pin_off,
-            size: 28,
-            color: AppColors.textTertiary,
+    return [
+      Center(
+        child: Container(
+          margin: const EdgeInsets.only(top: 6, bottom: 4),
+          width: 36,
+          height: 4,
+          decoration: BoxDecoration(
+            color: p.isDark ? Colors.white : p.divider,
+            borderRadius: BorderRadius.circular(2),
           ),
-          SizedBox(height: 8),
-          Text(
-            'No position reported yet',
-            style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
+        ),
+      ),
+      row(
+        Icons.location_on,
+        Text(
+          placeLabel(v, pos, f.area),
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.3,
+            fontWeight: FontWeight.w600,
+            color: p.text,
+          ),
+        ),
+        h: 55,
+      ),
+      Divider(height: 1, indent: 18, endIndent: 18, color: p.divider),
+      row(
+        Icons.watch_later_outlined,
+        Row(
+          children: [
+            Text(sinceLabel, style: TextStyle(fontSize: 14, color: p.text)),
+            const SizedBox(width: 10),
+            if (sinceAt != null)
+              Text(
+                since(sinceAt),
+                style: TextStyle(fontSize: 14, color: color),
+              ),
+          ],
+        ),
+      ),
+      Divider(height: 1, indent: 18, endIndent: 18, color: p.divider),
+      row(
+        Icons.person,
+        Text(
+          demo?.driver ?? 'Driver',
+          style: TextStyle(fontSize: 14, color: p.text),
+        ),
+        trailing: IconButton(
+          tooltip: 'Call',
+          onPressed: phone == null
+              ? () => toast(context, 'No phone number on record')
+              : () => openLink(context, Uri(scheme: 'tel', path: phone)),
+          icon: Icon(Icons.call, size: 22, color: p.action),
+        ),
+      ),
+      Container(
+        color: p.band,
+        padding: const EdgeInsets.fromLTRB(30, 8, 12, 0),
+        child: Row(
+          children: [
+            Text(
+              'Licence Expire On',
+              style: TextStyle(fontSize: 13.5, color: p.text),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              ' : ${demo == null ? '--' : dmy(DateTime.now().add(Duration(days: 200 + demo.id * 3)))}',
+              style: TextStyle(fontSize: 13.5, color: p.text),
+            ),
+          ],
+        ),
+      ),
+      Container(
+        color: p.band,
+        padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
+        child: Row(
+          children: [
+            if (prefs.showBatteryVolt)
+              SizedBox(
+                width: 80,
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.battery_charging_full,
+                      size: 24,
+                      color: _cFuel,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      demo == null ? '-- Voltage' : '12.7 Voltage',
+                      style: const TextStyle(fontSize: 10.5, color: _cFuel),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(child: PortStrip(vehicle: v, iconSize: 20, spread: true)),
+          ],
+        ),
+      ),
+      _GridRow(
+        cells: [
+          _Cell(odo == null ? '--' : '$odo.00', 'Odometer', _cOdo),
+          _Cell('${f.speed} km/h', 'Speed', _cSpeed),
+          _Cell(fuelOf(v) == null ? '--' : '${fuelOf(v)}', 'Fuel', _cFuel),
+        ],
+      ),
+      _GridRow(
+        icon: Icons.add_road,
+        middle: 'Distance',
+        cells: [
+          _Cell(
+            todayKm == null ? '--' : '${(todayKm * 0.27).round()} km',
+            'From Last Stop',
+            _cDist,
+          ),
+          _Cell(
+            todayKm == null ? '--' : '${todayKm.round()} km',
+            'Total',
+            _cDist,
           ),
         ],
       ),
-    ),
-  );
+      _GridRow(
+        icon: Icons.local_parking,
+        middle: 'Parking',
+        cells: [
+          _Cell(
+            sinceLast == null
+                ? '--'
+                : (bucket == FleetFilter.running ? '00:00' : hhmm(sinceLast)),
+            'At Last Stop',
+            _cPark,
+          ),
+          _Cell(
+            parkToday == null || parkToday.isNegative ? '--' : hhmm(parkToday),
+            'Total',
+            _cPark,
+          ),
+        ],
+      ),
+      _GridRow(
+        icon: Icons.timer_outlined,
+        middle: 'Duration',
+        cells: [
+          _Cell(
+            sinceLast == null
+                ? '--'
+                : (bucket == FleetFilter.running ? hhmm(sinceLast) : '00:00'),
+            'From Last Stop',
+            _cDur,
+          ),
+          _Cell(runToday == null ? '--' : hhmm(runToday), 'Total', _cDur),
+        ],
+      ),
+      _LinkedTruckRow(vehicle: v),
+      SizedBox(height: MediaQuery.paddingOf(context).bottom + 16),
+    ];
+  }
 }
 
-class _LinkedTruck extends StatelessWidget {
-  const _LinkedTruck({
-    required this.vehicle,
-    required this.editable,
-    required this.onEdit,
-    required this.onUnlink,
-  });
+class _Cell {
+  const _Cell(this.value, this.label, this.color);
 
-  final TrackedVehicle vehicle;
+  final String value;
+  final String label;
+  final Color color;
+}
 
-  /// Only admin/staff may call link-truck; gps_owner sees it read-only.
-  final bool editable;
-  final VoidCallback onEdit;
-  final VoidCallback onUnlink;
+/// Three-column band; with [middle] the centre is an icon + label.
+class _GridRow extends StatelessWidget {
+  const _GridRow({required this.cells, this.icon, this.middle});
+
+  final List<_Cell> cells;
+  final IconData? icon;
+  final String? middle;
 
   @override
   Widget build(BuildContext context) {
-    final v = vehicle;
-    return Row(
-      children: [
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: v.isLinked ? AppColors.brandTint : AppColors.fill,
-            borderRadius: BorderRadius.circular(12),
+    final p = context.pal;
+    Widget cell(_Cell c) => Expanded(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            c.value,
+            maxLines: 1,
+            style: TextStyle(fontSize: 14.5, color: c.color),
           ),
-          child: Icon(
-            v.isLinked ? LucideIcons.truck : LucideIcons.unlink,
-            size: 19,
-            color: v.isLinked ? AppColors.brandInk : AppColors.textSecondary,
+          const SizedBox(height: 2),
+          Text(
+            c.label,
+            maxLines: 1,
+            style: TextStyle(fontSize: 12.5, color: p.text),
           ),
+        ],
+      ),
+    );
+    return Container(
+      height: 60,
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: p.divider)),
+      ),
+      child: Row(
+        children: middle == null
+            ? [
+                cell(cells[0]),
+                VerticalDivider(width: 1, color: p.divider),
+                cell(cells[1]),
+                VerticalDivider(width: 1, color: p.divider),
+                cell(cells[2]),
+              ]
+            : [
+                cell(cells[0]),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon, size: 20, color: p.textSecondary),
+                      const SizedBox(height: 2),
+                      Text(
+                        middle!,
+                        style: TextStyle(fontSize: 15, color: p.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                cell(cells[1]),
+              ],
+      ),
+    );
+  }
+}
+
+class _BottomBar extends StatelessWidget {
+  const _BottomBar({
+    required this.alertCount,
+    required this.onPlayback,
+    required this.onAlert,
+    required this.onShare,
+    required this.onImmobilize,
+  });
+
+  final int alertCount;
+  final VoidCallback onPlayback, onAlert, onShare, onImmobilize;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    Widget item(
+      IconData icon,
+      String label,
+      VoidCallback onTap, {
+      int? badge,
+    }) => Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(icon, size: 30, color: p.text),
+                if (badge != null)
+                  Positioned(
+                    right: -8,
+                    top: -4,
+                    child: Container(
+                      width: 17,
+                      height: 17,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                        color: AppPalette.stop,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        '$badge',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(label, style: TextStyle(fontSize: 10, color: p.text)),
+          ],
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      ),
+    );
+    return Material(
+      color: p.bar,
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 60,
+          child: Row(
             children: [
-              Text(
-                v.registration != null
-                    ? prettyPlate(v.registration!)
-                    : 'Not linked',
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.text,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                switch ((v.isLinked, editable)) {
-                  (true, true) => 'This tracker reports as this truck',
-                  (true, false) => 'Recorded by your Gadidost admin',
-                  (false, true) => 'Link it by the truck’s registration',
-                  (false, false) => 'Your admin hasn’t recorded a truck yet',
-                },
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: AppColors.textSecondary,
-                ),
-              ),
+              item(Icons.play_arrow_rounded, 'Playback', onPlayback),
+              item(Icons.warning_rounded, 'Alert', onAlert, badge: alertCount),
+              item(Icons.share, 'Share', onShare),
+              item(Icons.lock, 'Immobilize', onImmobilize),
             ],
           ),
         ),
-        if (!editable)
-          const SizedBox.shrink()
-        else if (v.isLinked)
-          PopupMenuButton<String>(
-            position: PopupMenuPosition.under,
-            onSelected: (s) => s == 'change' ? onEdit() : onUnlink(),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'change', child: Text('Change truck')),
-              PopupMenuItem(
-                value: 'unlink',
-                child: Text(
-                  'Unlink',
-                  style: TextStyle(color: AppColors.danger),
-                ),
+      ),
+    );
+  }
+}
+
+/// Our addition: which truck this tracker is linked to (admin/staff can
+/// change it — PATCH …/link-truck).
+class _LinkedTruckRow extends StatelessWidget {
+  const _LinkedTruckRow({required this.vehicle});
+
+  final TrackedVehicle vehicle;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final v = vehicle;
+    final editable = auth.user?.canLinkTrucks ?? false;
+    return InkWell(
+      onTap: editable
+          ? () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              builder: (_) => _LinkSheet(vehicle: v),
+            )
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
+        child: Row(
+          children: [
+            Icon(
+              v.isLinked ? LucideIcons.link : LucideIcons.unlink,
+              size: 22,
+              color: p.text,
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Linked Truck',
+                    style: TextStyle(fontSize: 13, color: p.textSecondary),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    v.registration == null
+                        ? 'Not linked'
+                        : prettyPlate(v.registration!),
+                    style: TextStyle(fontSize: 15.5, color: p.text),
+                  ),
+                ],
               ),
+            ),
+            Text(
+              'IMEI ${v.imei}',
+              style: TextStyle(fontSize: 12, color: p.textTertiary),
+            ),
+            if (editable) ...[
+              const SizedBox(width: 6),
+              Icon(LucideIcons.chevron_right, size: 20, color: p.textSecondary),
             ],
-            icon: const Icon(
-              LucideIcons.ellipsis,
-              size: 20,
-              color: AppColors.textSecondary,
-            ),
-          )
-        else
-          SizedBox(
-            height: 38,
-            child: FilledButton.icon(
-              onPressed: onEdit,
-              icon: const Icon(LucideIcons.link, size: 15),
-              label: const Text('Link'),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.brand,
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                textStyle: const TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-      ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -671,9 +817,9 @@ class _LinkSheetState extends State<_LinkSheet> {
     super.dispose();
   }
 
-  Future<void> _save() async {
-    final reg = _ctrl.text.trim().toUpperCase().replaceAll(' ', '');
-    if (reg.length < 6) {
+  Future<void> _save(String reg) async {
+    reg = reg.trim().toUpperCase().replaceAll(' ', '');
+    if (reg.isNotEmpty && reg.length < 6) {
       setState(() => _error = 'Enter a valid registration, e.g. MH12AB1234');
       return;
     }
@@ -683,7 +829,13 @@ class _LinkSheetState extends State<_LinkSheet> {
     });
     try {
       await fleetSource.linkTruck(widget.vehicle, reg);
-      if (mounted) Navigator.of(context).pop('Linked to ${prettyPlate(reg)}');
+      if (mounted) {
+        Navigator.of(context).pop();
+        toast(
+          context,
+          reg.isEmpty ? 'Tracker unlinked' : 'Linked to ${prettyPlate(reg)}',
+        );
+      }
     } on ApiException catch (e) {
       setState(() {
         _busy = false;
@@ -696,6 +848,7 @@ class _LinkSheetState extends State<_LinkSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.pal;
     final v = widget.vehicle;
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -712,22 +865,18 @@ class _LinkSheetState extends State<_LinkSheet> {
         children: [
           Text(
             v.isLinked ? 'Change linked truck' : 'Link to a truck',
-            style: const TextStyle(
-              fontSize: 19,
-              fontWeight: FontWeight.w700,
-              color: AppColors.text,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: p.text,
             ),
           ),
           const SizedBox(height: 6),
           Text(
-            'Tracker ${v.deviceName} · IMEI ${v.imei}. If this truck already has a tracker, it moves to this one.',
-            style: const TextStyle(
-              fontSize: 13.5,
-              height: 1.4,
-              color: AppColors.textSecondary,
-            ),
+            'Tracker ${v.deviceName} · IMEI ${v.imei}',
+            style: TextStyle(fontSize: 13.5, color: p.textSecondary),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
           TextField(
             controller: _ctrl,
             autofocus: true,
@@ -735,344 +884,94 @@ class _LinkSheetState extends State<_LinkSheet> {
             inputFormatters: [
               FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9 ]')),
             ],
-            onSubmitted: (_) => _save(),
-            style: const TextStyle(
+            onSubmitted: _save,
+            style: TextStyle(
               fontSize: 17,
-              fontWeight: FontWeight.w700,
               letterSpacing: 1.2,
-              color: AppColors.text,
+              fontWeight: FontWeight.w600,
+              color: p.text,
             ),
             decoration: InputDecoration(
               hintText: 'MH12AB1234',
               errorText: _error,
               errorMaxLines: 2,
-              prefixIcon: const Icon(
-                LucideIcons.truck,
-                size: 18,
-                color: AppColors.textTertiary,
-              ),
             ),
           ),
-          const SizedBox(height: 20),
-          PrimaryButton(
-            label: v.isLinked ? 'Save' : 'Link truck',
-            loading: _busy,
-            onPressed: _save,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ConfirmSheet extends StatelessWidget {
-  const _ConfirmSheet({
-    required this.title,
-    required this.body,
-    required this.action,
-  });
-
-  final String title;
-  final String body;
-  final String action;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        0,
-        20,
-        MediaQuery.paddingOf(context).bottom + 16,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              color: AppColors.text,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            body,
-            style: const TextStyle(
-              fontSize: 14,
-              height: 1.4,
-              color: AppColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 20),
-          SizedBox(
-            height: 52,
-            child: FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.danger,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                textStyle: const TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              child: Text(action),
-            ),
-          ),
-          const SizedBox(height: 6),
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: AppColors.text,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DriverRow extends StatelessWidget {
-  const _DriverRow({
-    required this.name,
-    required this.initials,
-    required this.phone,
-  });
-
-  final String name;
-  final String initials;
-  final String phone;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        CircleAvatar(
-          radius: 22,
-          backgroundColor: AppColors.brandTint,
-          child: Text(
-            initials,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: AppColors.brandInk,
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: 18),
+          Row(
             children: [
-              Text(
-                name,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.text,
+              if (v.isLinked) ...[
+                Expanded(
+                  child: SizedBox(
+                    height: 44,
+                    child: OutlinedButton(
+                      onPressed: _busy ? null : () => _save(''),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppPalette.stop,
+                        side: const BorderSide(color: AppPalette.stop),
+                      ),
+                      child: const Text('Unlink'),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                phone,
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: AppColors.textSecondary,
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: SizedBox(
+                  height: 44,
+                  child: FilledButton(
+                    onPressed: _busy ? null : () => _save(_ctrl.text),
+                    style: FilledButton.styleFrom(backgroundColor: p.action),
+                    child: _busy
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Text(v.isLinked ? 'Save' : 'Link truck'),
+                  ),
                 ),
               ),
             ],
           ),
-        ),
-        RoundIconButton(
-          icon: LucideIcons.phone,
-          filled: true,
-          color: AppColors.brand,
-          onTap: () => openLink(context, Uri(scheme: 'tel', path: phone)),
-        ),
-      ],
-    );
-  }
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.vehicle});
-
-  final TrackedVehicle vehicle;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = vehicle.status.color;
-    final offline = vehicle.status == VehicleStatus.offline;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: c.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Dot(c, size: 7),
-          const SizedBox(width: 6),
-          Text(
-            vehicle.cached ? 'Last known' : vehicle.status.label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: offline
-                  ? AppColors.textSecondary
-                  : Color.lerp(c, Colors.black, 0.15),
-            ),
-          ),
         ],
       ),
     );
   }
 }
 
-class _Stat extends StatelessWidget {
-  const _Stat({required this.label, required this.value, this.unit});
-
-  final String label;
-  final String value;
-  final String? unit;
+/// Shown when the device stops being granted to this account mid-view.
+class _Unassigned extends StatelessWidget {
+  const _Unassigned();
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
-        children: [
-          Text.rich(
-            TextSpan(
-              text: value,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: AppColors.text,
-                fontFeatures: [FontFeature.tabularFigures()],
+    final p = context.pal;
+    return Scaffold(
+      appBar: const ShellBar(title: '', back: true),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LucideIcons.eye_off, size: 32, color: p.textSecondary),
+              const SizedBox(height: 14),
+              Text(
+                'No longer assigned to you',
+                style: TextStyle(fontSize: 19, color: p.text),
               ),
-              children: [
-                if (unit != null)
-                  TextSpan(
-                    text: ' $unit',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: AppColors.textTertiary,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(0, 18, 0, 12),
-    child: Text(
-      text.toUpperCase(),
-      style: const TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.6,
-        color: AppColors.textTertiary,
-      ),
-    ),
-  );
-}
-
-class _Info extends StatelessWidget {
-  const _Info({
-    required this.icon,
-    required this.label,
-    required this.value,
-    this.action,
-    this.onAction,
-    this.last = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final String value;
-  final String? action;
-  final VoidCallback? onAction;
-  final bool last;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(bottom: last ? 0 : 16),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: AppColors.textTertiary),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  value,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.text,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (action != null)
-            TextButton(
-              onPressed: onAction,
-              style: TextButton.styleFrom(
-                foregroundColor: AppColors.brandInk,
-                textStyle: const TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                ),
+              const SizedBox(height: 6),
+              Text(
+                'Your Gadidost admin has removed your access to this tracker.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: p.textSecondary),
               ),
-              child: Text(action!),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'core/prefs.dart';
+import 'data/parking.dart';
 import 'core/theme/app_theme.dart';
 import 'data/auth/auth_controller.dart';
 import 'data/tracking/fleet_source.dart';
@@ -11,27 +13,35 @@ import 'features/shell/home_shell.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: Colors.white,
-      systemNavigationBarIconBrightness: Brightness.dark,
-    ),
-  );
-  await auth.restore();
+  await Future.wait([auth.restore(), prefs.load(), parking.load()]);
+  parking.messenger = _messenger;
   runApp(const GadidostGpsApp());
 }
+
+final _messenger = GlobalKey<ScaffoldMessengerState>();
 
 class GadidostGpsApp extends StatelessWidget {
   const GadidostGpsApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Gadidost GPS',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light,
-      home: const _Root(),
+    return ListenableBuilder(
+      listenable: prefs,
+      builder: (context, _) => MaterialApp(
+        title: 'Gadidost GPS',
+        debugShowCheckedModeBanner: false,
+        scaffoldMessengerKey: _messenger,
+        theme: AppTheme.light,
+        darkTheme: AppTheme.dark,
+        themeMode: prefs.themeMode,
+        // Android draws edge-to-edge: keep every screen above the system
+        // navigation bar, which gets the page colour behind it.
+        builder: (context, child) => ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: SafeArea(top: false, left: false, right: false, child: child!),
+        ),
+        home: const _Root(),
+      ),
     );
   }
 }
