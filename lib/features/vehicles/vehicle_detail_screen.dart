@@ -57,6 +57,12 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   bool _ready = false;
   bool _follow = true;
   final _frame = ValueNotifier(0);
+
+  // The map fills the screen behind the pull-up sheet; these keep the
+  // vehicle centred in the part of the map the sheet doesn't cover.
+  double _bodyH = 0;
+  double _extent = 0;
+  Offset get _lift => Offset(0, -_bodyH * _extent / 2);
   double _zoom = 16.5;
   late TrackedVehicle _last = fleetSource.byId(widget.id)!;
 
@@ -70,7 +76,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       if (!mounted) return;
       final f = _src.fix(_v, fleetNow);
       if (_ready && _follow && f.pos != null) {
-        _map.move(f.pos!, _map.camera.zoom);
+        _map.move(f.pos!, _map.camera.zoom, offset: _lift);
       }
       // Only the marker, trail and scale bar redraw every frame; the rest
       // of the screen (and the pull-up sheet) rebuilds on new positions.
@@ -106,7 +112,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     final p = _src.fix(_v, fleetNow).pos;
     if (p == null || !_ready) return;
     setState(() => _follow = true);
-    _map.move(p, 16.5);
+    _map.move(p, 16.5, offset: _lift);
   }
 
   void _directions(LatLng? p) {
@@ -194,13 +200,11 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         builder: (context, c) {
           const mapH = 233.0;
           final peek = (c.maxHeight - mapH) / c.maxHeight;
+          _bodyH = c.maxHeight;
+          if (_extent == 0) _extent = peek;
           return Stack(
             children: [
-              Positioned(
-                left: 0,
-                right: 0,
-                top: 0,
-                height: c.maxHeight - (c.maxHeight * peek) + 16,
+              Positioned.fill(
                 child: pos == null
                     ? ColoredBox(
                         color: p.mapBg,
@@ -223,7 +227,10 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
                             flags:
                                 InteractiveFlag.all & ~InteractiveFlag.rotate,
                           ),
-                          onMapReady: () => setState(() => _ready = true),
+                          onMapReady: () {
+                            _map.move(pos, _zoom, offset: _lift);
+                            setState(() => _ready = true);
+                          },
                           onPositionChanged: (cam, gesture) {
                             _zoom = cam.zoom;
                             if (gesture && _follow) {
@@ -315,21 +322,27 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
                   ],
                 ),
               ),
-              DraggableScrollableSheet(
-                initialChildSize: peek,
-                minChildSize: 0.18,
-                maxChildSize: 1,
-                builder: (context, scroll) => Container(
-                  decoration: BoxDecoration(
-                    color: p.surface2,
-                    borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(14),
+              NotificationListener<DraggableScrollableNotification>(
+                onNotification: (n) {
+                  _extent = n.extent;
+                  return false;
+                },
+                child: DraggableScrollableSheet(
+                  initialChildSize: peek,
+                  minChildSize: 0.18,
+                  maxChildSize: 1,
+                  builder: (context, scroll) => Container(
+                    decoration: BoxDecoration(
+                      color: p.surface2,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(14),
+                      ),
                     ),
-                  ),
-                  child: ListView(
-                    controller: scroll,
-                    padding: EdgeInsets.zero,
-                    children: _sheet(v, f, pos, color),
+                    child: ListView(
+                      controller: scroll,
+                      padding: EdgeInsets.zero,
+                      children: _sheet(v, f, pos, color),
+                    ),
                   ),
                 ),
               ),
