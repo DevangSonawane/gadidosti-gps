@@ -30,6 +30,7 @@ abstract final class AppColors {
   static const Color idle = Color(0xFFF79009);
   static const Color stopped = Color(0xFFF04438);
   static const Color offline = Color(0xFF98A2B3);
+  static const Color inactive = Color(0xFF2E90FA);
 
   static const Color danger = Color(0xFFD92D20);
   static const Color dangerTint = Color(0xFFFEF3F2);

@@ -2,61 +2,74 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_colors.dart';
+import 'palette.dart';
 
+/// Material themes built from [AppPalette]. Text uses the platform font
+/// (Roboto on Android), as the reference app does.
 abstract final class AppTheme {
-  static const String fontFamily = 'Inter';
+  static ThemeData get light => _build(AppPalette.light);
+  static ThemeData get dark => _build(AppPalette.dark);
 
-  static ThemeData get light {
+  static ThemeData _build(AppPalette p) {
     final scheme = ColorScheme.fromSeed(
-      seedColor: AppColors.brand,
-      primary: AppColors.brand,
-      secondary: AppColors.brand,
-      surface: AppColors.surface,
+      seedColor: p.accent,
+      brightness: p.brightness,
+      primary: p.accent,
+      secondary: p.action,
+      surface: p.bg,
       error: AppColors.danger,
     );
-
     final fieldBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(14),
-      borderSide: const BorderSide(color: AppColors.line),
+      borderRadius: BorderRadius.circular(8),
+      borderSide: BorderSide(color: p.divider),
     );
 
     return ThemeData(
       useMaterial3: true,
-      fontFamily: fontFamily,
+      brightness: p.brightness,
       colorScheme: scheme,
-      scaffoldBackgroundColor: AppColors.surface,
+      extensions: [p],
+      scaffoldBackgroundColor: p.bg,
+      canvasColor: p.bg,
       splashFactory: InkRipple.splashFactory,
-      highlightColor: AppColors.fill.withValues(alpha: 0.6),
-      splashColor: AppColors.fill,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.surface,
+      dividerColor: p.divider,
+      iconTheme: IconThemeData(color: p.text),
+      textTheme: Typography.material2021(platform: TargetPlatform.android)
+          .englishLike
+          .apply(bodyColor: p.text, displayColor: p.text),
+      appBarTheme: AppBarTheme(
+        backgroundColor: p.bar,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        foregroundColor: AppColors.text,
-        systemOverlayStyle: SystemUiOverlayStyle.dark,
+        foregroundColor: p.text,
+        systemOverlayStyle: p.isDark
+            ? SystemUiOverlayStyle.light.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: p.bg,
+              )
+            : SystemUiOverlayStyle.dark.copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: p.bar,
+              ),
       ),
-      textSelectionTheme: const TextSelectionThemeData(
-        cursorColor: AppColors.brand,
-        selectionHandleColor: AppColors.brand,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: p.accent,
+        selectionHandleColor: p.accent,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: AppColors.fieldFill,
+        fillColor: p.surface,
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 14,
-          vertical: 15,
+          vertical: 14,
         ),
-        hintStyle: const TextStyle(
-          color: AppColors.textTertiary,
-          fontSize: 15,
-          fontWeight: FontWeight.w400,
-        ),
+        hintStyle: TextStyle(color: p.textTertiary, fontSize: 15),
         border: fieldBorder,
         enabledBorder: fieldBorder,
         focusedBorder: fieldBorder.copyWith(
-          borderSide: const BorderSide(color: AppColors.brand, width: 1.4),
+          borderSide: BorderSide(color: p.accent, width: 1.4),
         ),
         errorBorder: fieldBorder.copyWith(
           borderSide: const BorderSide(color: AppColors.danger),
@@ -68,52 +81,47 @@ abstract final class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: AppColors.text,
+        backgroundColor: p.isDark ? const Color(0xFF4A4A52) : p.text,
         elevation: 0,
-        contentTextStyle: const TextStyle(
-          fontFamily: fontFamily,
-          color: Colors.white,
-          fontSize: 14,
-          fontWeight: FontWeight.w500,
-        ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
-      bottomSheetTheme: const BottomSheetThemeData(
-        backgroundColor: AppColors.surface,
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: p.surface,
         surfaceTintColor: Colors.transparent,
         showDragHandle: true,
-        dragHandleColor: AppColors.lineStrong,
-        dragHandleSize: Size(36, 4),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        dragHandleColor: p.divider,
+        dragHandleSize: const Size(36, 4),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: AppColors.surface,
+        backgroundColor: p.surface2,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: AppColors.surface,
+        color: p.surface2,
         surfaceTintColor: Colors.transparent,
         elevation: 8,
-        shadowColor: Colors.black26,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: AppColors.line),
-        ),
-        textStyle: const TextStyle(
-          fontFamily: fontFamily,
-          fontSize: 14,
-          fontWeight: FontWeight.w500,
-          color: AppColors.text,
-        ),
+        textStyle: TextStyle(fontSize: 14, color: p.text),
       ),
-      dividerTheme: const DividerThemeData(
-        color: AppColors.line,
-        thickness: 1,
-        space: 1,
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? p.action
+              : const Color(0xFFF1F1F1),
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? p.action.withValues(alpha: 0.45)
+              : const Color(0xFF6B6B72),
+        ),
+        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
+      dividerTheme: DividerThemeData(color: p.divider, thickness: 1, space: 1),
+      progressIndicatorTheme: ProgressIndicatorThemeData(color: p.action),
     );
   }
 }

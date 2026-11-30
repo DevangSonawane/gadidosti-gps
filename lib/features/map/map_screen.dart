@@ -6,23 +6,28 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:share_plus/share_plus.dart';
 
-import '../../core/theme/app_colors.dart';
-import '../../core/widgets/app_widgets.dart';
+import '../../core/prefs.dart';
+import '../../core/theme/palette.dart';
+import '../../core/widgets/app_widgets.dart' show mapsUri;
 import '../../core/widgets/map_tiles.dart';
+import '../../core/widgets/shell_widgets.dart';
 import '../../core/widgets/truck_svg.dart';
 import '../../data/fleet.dart' show VehicleStatus, fleetNow;
+import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 import '../vehicles/vehicle_detail_screen.dart';
 
-/// Live fleet map: top-down trucks that glide between GPS fixes and point
-/// along their course, clustered when zoomed out so hundreds stay readable.
+/// Live Tracking: full-bleed map, scale bar and "Total" chip top-left,
+/// locate / layers / share down the right. Tapping a vehicle opens it.
 class MapScreen extends StatefulWidget {
-  const MapScreen({super.key, required this.active});
+  const MapScreen({super.key, required this.active, required this.onTrack});
 
-  /// Only animate while the tab is visible.
+  /// Only animate while visible.
   final bool active;
+  final ValueChanged<TrackedVehicle> onTrack;
 
   @override
   State<MapScreen> createState() => MapScreenState();
@@ -33,24 +38,20 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   late final Ticker _ticker = createTicker(_onTick);
   bool _ready = false;
   bool _fitted = false;
-  double _zoom = _initialZoom;
-  VehicleStatus? _filter;
+  double _zoom = 11;
+  FleetFilter _filter = FleetFilter.all;
   String? _selectedId;
-  bool _follow = false;
-  bool _animating = false;
 
-  static const _initialZoom = 10.9;
-  static const _clusterBelow = 13.0;
+  static const _clusterBelow = 12.5;
   static const _initialCenter = LatLng(19.14, 72.95);
 
   FleetSource get _src => fleetSource;
-  TrackedVehicle? get _selected =>
-      _selectedId == null ? null : _src.byId(_selectedId!);
 
   @override
   void initState() {
     super.initState();
     if (widget.active) _ticker.start();
+    prefs.addListener(_onPrefs);
   }
 
   @override
@@ -62,50 +63,34 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    prefs.removeListener(_onPrefs);
     _ticker.dispose();
     super.dispose();
   }
 
+  void _onPrefs() {
+    if (mounted) setState(() {});
+  }
+
   void _onTick(Duration _) {
     if (!mounted) return;
-    // First time real data arrives, frame the whole fleet.
     if (_ready && !_fitted && _src.vehicles.isNotEmpty) {
       _fitted = true;
-      if (!_src.isDemo) _fitFleet(animate: false);
-    }
-    final sel = _selected;
-    if (_ready && _follow && !_animating && sel != null) {
-      final p = _src.fix(sel, fleetNow).pos;
-      if (p != null) _map.move(p, _map.camera.zoom);
+      _fitFleet(animate: false);
     }
     setState(() {});
   }
 
-  /// Called from other tabs ("Track live").
+  /// Called from other screens ("show on live map").
   void focus(TrackedVehicle v) {
     setState(() {
-      _filter = null;
+      _filter = FleetFilter.all;
       _selectedId = v.id;
-      _follow = v.status == VehicleStatus.moving;
+      _fitted = true;
     });
     final p = _src.fix(v, fleetNow).pos;
-    if (p != null) _flyTo(p, 15);
+    if (p != null) _flyTo(p, 15.5);
   }
-
-  void _select(TrackedVehicle v) {
-    HapticFeedback.selectionClick();
-    setState(() {
-      _selectedId = v.id;
-      _follow = v.status == VehicleStatus.moving;
-    });
-    final p = _src.fix(v, fleetNow).pos;
-    if (p != null) _flyTo(p, math.max(_map.camera.zoom, 14.5));
-  }
-
-  void _clearSelection() => setState(() {
-    _selectedId = null;
-    _follow = false;
-  });
 
   void _flyTo(LatLng dest, double zoom) {
     if (!_ready) return;
@@ -115,230 +100,242 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     final z = Tween(begin: cam.zoom, end: zoom);
     final c = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 750),
+      duration: const Duration(milliseconds: 700),
     );
     final a = CurvedAnimation(parent: c, curve: Curves.easeInOutCubic);
-    _animating = true;
-    c.addListener(() {
-      // While following, aim at the truck's *current* position.
-      final sel = _selected;
-      final target = (_follow && sel != null)
-          ? (_src.fix(sel, fleetNow).pos ?? dest)
-          : dest;
-      lat.end = target.latitude;
-      lng.end = target.longitude;
-      _map.move(LatLng(lat.evaluate(a), lng.evaluate(a)), z.evaluate(a));
-    });
+    c.addListener(
+      () => _map.move(LatLng(lat.evaluate(a), lng.evaluate(a)), z.evaluate(a)),
+    );
     c.addStatusListener((s) {
-      if (s == AnimationStatus.completed) {
-        _animating = false;
-        c.dispose();
-      }
+      if (s == AnimationStatus.completed) c.dispose();
     });
     c.forward();
   }
 
+  List<TrackedVehicle> _visible() => _filter == FleetFilter.all
+      ? _src.vehicles
+      : _src.vehicles.where(_filter.matches).toList();
+
   void _fitFleet({bool animate = true}) {
-    _clearSelection();
     final now = fleetNow;
     final pts = [for (final v in _visible()) ?_src.fix(v, now).pos];
-    if (pts.isEmpty) return;
+    if (pts.isEmpty || !_ready) return;
     if (pts.length == 1) {
-      _flyTo(pts.first, 14);
+      animate ? _flyTo(pts.first, 15) : _map.move(pts.first, 15);
       return;
     }
     final fit = CameraFit.coordinates(
       coordinates: pts,
-      padding: const EdgeInsets.fromLTRB(40, 170, 40, 140),
+      padding: const EdgeInsets.fromLTRB(50, 100, 60, 40),
       maxZoom: 15,
     ).fit(_map.camera);
-    if (animate) {
-      _flyTo(fit.center, fit.zoom);
-    } else {
-      _map.move(fit.center, fit.zoom);
+    animate ? _flyTo(fit.center, fit.zoom) : _map.move(fit.center, fit.zoom);
+  }
+
+  void _open(TrackedVehicle v) {
+    HapticFeedback.selectionClick();
+    setState(() => _selectedId = v.id);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => VehicleDetailScreen(id: v.id, onTrack: widget.onTrack),
+      ),
+    );
+  }
+
+  Future<void> _pickFilter() async {
+    var pick = _filter;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => IllustratedDialog(
+          icon: LucideIcons.funnel,
+          title: 'Filter',
+          onApply: () {
+            Navigator.pop(ctx);
+            setState(() {
+              _filter = pick;
+              _selectedId = null;
+            });
+            _fitFleet();
+          },
+          children: [
+            DropdownRow(
+              label: 'Status',
+              value: pick == FleetFilter.all
+                  ? 'Status : All'
+                  : 'Status : ${pick.label}',
+              onTap: () async {
+                final f = await _statusMenu(ctx, pick);
+                if (f != null) set(() => pick = f);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<FleetFilter?> _statusMenu(BuildContext ctx, FleetFilter current) =>
+      showModalBottomSheet<FleetFilter>(
+        context: ctx,
+        builder: (c) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final f in [FleetFilter.all, ...FleetFilter.buckets])
+                ListTile(
+                  title: Text(f == FleetFilter.all ? 'All' : f.label),
+                  trailing: f == current
+                      ? Icon(LucideIcons.check, color: c.pal.accent)
+                      : null,
+                  onTap: () => Navigator.pop(c, f),
+                ),
+            ],
+          ),
+        ),
+      );
+
+  Future<void> _openSettings() async {
+    var geofence = prefs.showGeofence;
+    var labels = prefs.showLabels;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => ChoiceDialog(
+          title: 'Settings',
+          children: [
+            CheckRow(
+              label: 'Show Geofence',
+              checked: geofence,
+              onTap: () => set(() => geofence = !geofence),
+            ),
+            CheckRow(
+              label: 'Show Label',
+              checked: labels,
+              onTap: () => set(() => labels = !labels),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      prefs.showGeofence = geofence;
+      prefs.showLabels = labels;
     }
   }
 
-  List<TrackedVehicle> _visible() => _filter == null
-      ? _src.vehicles
-      : _src.vehicles.where((v) => v.status == _filter).toList();
-
-  Future<void> _openSearch() async {
-    final v = await showModalBottomSheet<TrackedVehicle>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => const _SearchSheet(),
+  void _share() {
+    final now = fleetNow;
+    final lines = [
+      for (final v in _visible().take(25))
+        () {
+          final p = _src.fix(v, now).pos;
+          return '${v.title} · ${FleetFilter.of(v).label}'
+              '${p == null ? '' : ' · ${mapsUri(p.latitude, p.longitude)}'}';
+        }(),
+    ];
+    SharePlus.instance.share(
+      ShareParams(
+        text:
+            'Live Tracking — ${_visible().length} vehicles\n${lines.join('\n')}',
+      ),
     );
-    if (v != null) focus(v);
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.pal;
     final now = fleetNow;
     final src = _src;
-    final top = MediaQuery.paddingOf(context).top;
-    final bottom = MediaQuery.paddingOf(context).bottom;
-    final sel = _selected;
-    final selFix = sel == null ? null : src.fix(sel, now);
-
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark,
-      child: Stack(
+    return Scaffold(
+      appBar: ShellBar(
+        title: 'Live Tracking',
+        actions: [
+          BarAction(
+            icon: LucideIcons.funnel,
+            tooltip: 'Filter',
+            badge: _filter != FleetFilter.all,
+            onTap: _pickFilter,
+          ),
+          BarAction(
+            icon: LucideIcons.settings,
+            tooltip: 'Settings',
+            onTap: _openSettings,
+          ),
+        ],
+      ),
+      body: Stack(
         children: [
           FlutterMap(
             mapController: _map,
             options: MapOptions(
               initialCenter: _initialCenter,
-              initialZoom: _initialZoom,
-              minZoom: 4,
-              maxZoom: 18,
-              backgroundColor: const Color(0xFFF2F3F5),
+              initialZoom: _zoom,
+              minZoom: 3,
+              maxZoom: 19,
+              backgroundColor: p.mapBg,
               interactionOptions: const InteractionOptions(
                 flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
               ),
-              onMapReady: () => _ready = true,
-              onTap: (_, _) {
-                if (_selectedId != null) _clearSelection();
-              },
-              onPositionChanged: (camera, hasGesture) {
-                _zoom = camera.zoom;
-                if (hasGesture && _follow) setState(() => _follow = false);
-              },
+              onMapReady: () => setState(() => _ready = true),
+              onPositionChanged: (camera, _) => _zoom = camera.zoom,
             ),
             children: [
-              mutedTileLayer(),
-              if (sel != null) PolylineLayer(polylines: _trail(sel, now)),
+              ...mapLayers(context),
               MarkerLayer(markers: _markers(now)),
             ],
           ),
-
-          // Search + filters
+          Positioned(top: 6, left: 10, child: ScaleBar(metersPerPixel: _mpp())),
           Positioned(
-            top: top + 10,
-            left: 16,
-            right: 16,
-            child: _SearchPill(total: src.vehicles.length, onTap: _openSearch),
-          ),
-          Positioned(
-            top: top + 70,
-            left: 0,
-            right: 0,
-            height: 36,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: [
-                _MapChip(
-                  label: 'All',
-                  count: src.vehicles.length,
-                  selected: _filter == null,
-                  onTap: () => setState(() => _filter = null),
-                ),
-                for (final s in VehicleStatus.values)
-                  _MapChip(
-                    label: s.label,
-                    count: src.count(s),
-                    dot: s.color,
-                    selected: _filter == s,
-                    onTap: () => setState(() {
-                      _filter = s;
-                      if (_selected?.status != s) {
-                        _selectedId = null;
-                        _follow = false;
-                      }
-                    }),
-                  ),
-              ],
+            top: 46,
+            left: 10,
+            child: _CountChip(
+              label: _filter.label,
+              count: _visible().length,
+              onTap: _pickFilter,
             ),
           ),
-          if (src.error != null || src.loading)
+          if (src.loading || src.error != null)
             Positioned(
-              top: top + 118,
+              top: 92,
               left: 0,
               right: 0,
               child: Center(
-                child: _StatusToast(
-                  text: src.loading
-                      ? 'Connecting to GPS…'
-                      : 'Offline · retrying',
+                child: _Toast(
+                  text: src.loading ? 'Loading…' : 'Offline · retrying',
                   busy: src.loading,
                 ),
               ),
             ),
-
-          // Fit-fleet control
-          AnimatedPositioned(
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOutCubic,
-            right: 16,
-            bottom: bottom + (sel == null ? 12 : 222),
-            child: RoundIconButton(
-              icon: LucideIcons.scan,
-              shadow: true,
-              onTap: _fitFleet,
-            ),
-          ),
-
-          // Selected vehicle card
           Positioned(
-            left: 12,
-            right: 12,
-            bottom: bottom + 10,
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              switchInCurve: Curves.easeOutCubic,
-              transitionBuilder: (child, anim) => FadeTransition(
-                opacity: anim,
-                child: SlideTransition(
-                  position: Tween(
-                    begin: const Offset(0, 0.15),
-                    end: Offset.zero,
-                  ).animate(anim),
-                  child: child,
+            top: 20,
+            right: 10,
+            child: Column(
+              children: [
+                MapFab(
+                  icon: Icons.my_location,
+                  tooltip: 'Show all',
+                  onTap: _fitFleet,
                 ),
-              ),
-              child: sel == null
-                  ? const SizedBox.shrink()
-                  : _VehicleCard(
-                      key: ValueKey(sel.id),
-                      vehicle: sel,
-                      fix: selFix!,
-                      following: _follow,
-                      onClose: _clearSelection,
-                      onFollow: () {
-                        setState(() => _follow = !_follow);
-                        if (_follow && selFix.pos != null) {
-                          _flyTo(selFix.pos!, math.max(_zoom, 15));
-                        }
-                      },
-                      onDetails: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) =>
-                              VehicleDetailScreen(id: sel.id, onTrack: focus),
-                        ),
-                      ),
-                    ),
+                MapFab(
+                  icon: Icons.layers,
+                  tooltip: 'Map type',
+                  onTap: () => showMapTypeDialog(context),
+                ),
+                MapFab(icon: Icons.share, tooltip: 'Share', onTap: _share),
+              ],
             ),
           ),
+          const Positioned(left: 8, bottom: 6, child: MapCredit()),
         ],
       ),
     );
   }
 
-  List<Polyline> _trail(TrackedVehicle v, double now) {
-    final pts = _src.trail(v, now);
-    if (pts.length < 2) return const [];
-    return [
-      Polyline(points: pts, strokeWidth: 8, color: Colors.white),
-      Polyline(
-        points: pts,
-        strokeWidth: 4.5,
-        color: AppColors.brand,
-        strokeCap: StrokeCap.round,
-        strokeJoin: StrokeJoin.round,
-      ),
-    ];
+  double _mpp() {
+    if (!_ready) return 40;
+    final lat = _map.camera.center.latitude;
+    return 156543.03392 * math.cos(lat * math.pi / 180) / math.pow(2, _zoom);
   }
 
   List<Marker> _markers(double now) {
@@ -347,150 +344,165 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       final f = _src.fix(v, now);
       if (f.pos != null) fixes[v] = f;
     }
-    final truckW = _zoom >= 15 ? 24.0 : (_zoom >= 13.6 ? 18.0 : 14.0);
-    final selId = _selectedId;
-    final out = <Marker>[];
+    final w = _zoom >= 15 ? 22.0 : (_zoom >= 13.5 ? 17.0 : 14.0);
+    final labels = prefs.showLabels;
 
-    Marker truck(TrackedVehicle v, LiveFix f) {
-      final isSel = v.id == selId;
-      final w = isSel ? truckW + 6 : truckW;
-      return Marker(
-        key: ValueKey('v${v.id}'),
-        point: f.pos!,
-        width: w * 3,
-        height: w * 3,
-        child: GestureDetector(
-          onTap: () => _select(v),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              if (isSel) _Pulse(color: v.status.color, size: w * 3),
-              Opacity(
-                opacity: v.status == VehicleStatus.offline ? 0.75 : 1,
-                child: TruckSvg(status: v.status, width: w, heading: f.heading),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    MapEntry<TrackedVehicle, LiveFix>? selEntry;
-    if (!_ready || _zoom >= _clusterBelow) {
-      for (final e in fixes.entries) {
-        if (e.key.id == selId) {
-          selEntry = e;
-        } else {
-          out.add(truck(e.key, e.value));
-        }
-      }
-    } else {
-      // Greedy screen-space clustering: a truck joins the first cluster
-      // whose centre is within [radius] px, so bubbles never overlap.
-      const radius = 46.0;
-      final centres = <Offset>[];
-      final groups = <List<TrackedVehicle>>[];
-      for (final e in fixes.entries) {
-        if (e.key.id == selId) {
-          selEntry = e;
-          continue;
-        }
-        final p = _map.camera.projectAtZoom(e.value.pos!, _zoom);
-        var joined = false;
-        for (var i = 0; i < centres.length; i++) {
-          if ((centres[i] - p).distanceSquared < radius * radius) {
-            groups[i].add(e.key);
-            joined = true;
-            break;
-          }
-        }
-        if (!joined) {
-          centres.add(p);
-          groups.add([e.key]);
-        }
-      }
-      for (final group in groups) {
-        if (group.length == 1) {
-          out.add(truck(group.first, fixes[group.first]!));
-          continue;
-        }
-        var lat = 0.0, lng = 0.0, moving = 0;
-        for (final v in group) {
-          lat += fixes[v]!.pos!.latitude;
-          lng += fixes[v]!.pos!.longitude;
-          if (v.status == VehicleStatus.moving) moving++;
-        }
-        final c = LatLng(lat / group.length, lng / group.length);
-        final size = 38.0 + math.min(group.length, 40) * 0.5;
-        out.add(
-          Marker(
-            point: c,
-            width: size,
-            height: size,
-            child: GestureDetector(
-              onTap: () => _flyTo(c, math.min(_zoom + 2, _clusterBelow + 0.6)),
-              child: _ClusterBubble(
-                count: group.length,
-                movingShare: moving / group.length,
+    Marker one(TrackedVehicle v, LiveFix f) => Marker(
+      key: ValueKey('v${v.id}'),
+      point: f.pos!,
+      width: labels ? 110 : w * 2.6,
+      height: w * 2.6 + (labels ? 16 : 0),
+      child: GestureDetector(
+        onTap: () => _open(v),
+        child: Column(
+          children: [
+            SizedBox(
+              width: w * 2.6,
+              height: w * 2.6,
+              child: Center(
+                child: Opacity(
+                  opacity: v.status == VehicleStatus.offline ? 0.8 : 1,
+                  child: TruckSvg(
+                    status: v.status,
+                    width: w,
+                    heading: f.heading,
+                  ),
+                ),
               ),
             ),
-          ),
-        );
+            if (labels) _PlateLabel(text: v.title),
+          ],
+        ),
+      ),
+    );
+
+    if (!_ready || _zoom >= _clusterBelow) {
+      final out = [for (final e in fixes.entries) one(e.key, e.value)];
+      // Selected on top.
+      out.sort(
+        (a, b) =>
+            (a.key == ValueKey('v$_selectedId') ? 1 : 0) -
+            (b.key == ValueKey('v$_selectedId') ? 1 : 0),
+      );
+      return out;
+    }
+    // Greedy screen-space clustering.
+    const radius = 46.0;
+    final centres = <Offset>[];
+    final groups = <List<TrackedVehicle>>[];
+    for (final e in fixes.entries) {
+      final pt = _map.camera.projectAtZoom(e.value.pos!, _zoom);
+      var joined = false;
+      for (var i = 0; i < centres.length; i++) {
+        if ((centres[i] - pt).distanceSquared < radius * radius) {
+          groups[i].add(e.key);
+          joined = true;
+          break;
+        }
+      }
+      if (!joined) {
+        centres.add(pt);
+        groups.add([e.key]);
       }
     }
-    // Selected truck always on top.
-    if (selEntry != null) out.add(truck(selEntry.key, selEntry.value));
-    return out;
+    return [
+      for (final g in groups)
+        if (g.length == 1)
+          one(g.first, fixes[g.first]!)
+        else
+          () {
+            var lat = 0.0, lng = 0.0;
+            for (final v in g) {
+              lat += fixes[v]!.pos!.latitude;
+              lng += fixes[v]!.pos!.longitude;
+            }
+            final c = LatLng(lat / g.length, lng / g.length);
+            final size = 36.0 + math.min(g.length, 40) * 0.5;
+            return Marker(
+              point: c,
+              width: size,
+              height: size,
+              child: GestureDetector(
+                onTap: () =>
+                    _flyTo(c, math.min(_zoom + 2, _clusterBelow + 0.6)),
+                child: _Cluster(count: g.length),
+              ),
+            );
+          }(),
+    ];
   }
 }
 
-// ─── Pieces ──────────────────────────────────────────────────────────────
+/// White "◉ Total   12" chip.
+class _CountChip extends StatelessWidget {
+  const _CountChip({
+    required this.label,
+    required this.count,
+    required this.onTap,
+  });
 
-class _SearchPill extends StatelessWidget {
-  const _SearchPill({required this.total, required this.onTap});
-
-  final int total;
+  final String label;
+  final int count;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: AppShadows.float,
-      ),
-      child: Material(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          child: SizedBox(
-            height: 50,
-            child: Row(
-              children: [
-                const SizedBox(width: 16),
-                const Icon(
-                  LucideIcons.search,
-                  size: 19,
-                  color: AppColors.textSecondary,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    total == 0 ? 'Search vehicles' : 'Search $total vehicles',
-                    style: const TextStyle(
-                      fontSize: 15,
-                      color: AppColors.textTertiary,
-                    ),
+    const ink = Color(0xFF202026);
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(10),
+      elevation: 2,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: SizedBox(
+          width: 139,
+          height: 32,
+          child: Row(
+            children: [
+              const SizedBox(width: 10),
+              Container(
+                width: 15,
+                height: 15,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: const Color(0xFF6B6B72),
+                    width: 1.6,
                   ),
                 ),
-                Container(width: 1, height: 22, color: AppColors.line),
-                const SizedBox(width: 12),
-                const GdLogo(height: 16),
-                const SizedBox(width: 14),
-              ],
-            ),
+                alignment: Alignment.center,
+                child: Container(
+                  width: 7,
+                  height: 7,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF6B6B72),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: ink,
+                  ),
+                ),
+              ),
+              Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: ink,
+                ),
+              ),
+              const SizedBox(width: 16),
+            ],
           ),
         ),
       ),
@@ -498,8 +510,64 @@ class _SearchPill extends StatelessWidget {
   }
 }
 
-class _StatusToast extends StatelessWidget {
-  const _StatusToast({required this.text, required this.busy});
+class _PlateLabel extends StatelessWidget {
+  const _PlateLabel({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(3),
+    ),
+    child: Text(
+      text,
+      maxLines: 1,
+      style: const TextStyle(
+        fontSize: 10,
+        fontWeight: FontWeight.w600,
+        color: Color(0xFF202026),
+      ),
+    ),
+  );
+}
+
+class _Cluster extends StatelessWidget {
+  const _Cluster({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppPalette.inactive.withValues(alpha: 0.25),
+      ),
+      padding: const EdgeInsets.all(4),
+      child: Container(
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          color: AppPalette.inactive,
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          '$count',
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Toast extends StatelessWidget {
+  const _Toast({required this.text, required this.busy});
 
   final String text;
   final bool busy;
@@ -507,21 +575,19 @@ class _StatusToast extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
-        color: AppColors.text,
+        color: const Color(0xE6202026),
         borderRadius: BorderRadius.circular(999),
-        boxShadow: AppShadows.soft,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (busy)
-            const SizedBox(
-              width: 12,
-              height: 12,
+            const SizedBox.square(
+              dimension: 12,
               child: CircularProgressIndicator(
-                strokeWidth: 1.8,
+                strokeWidth: 1.6,
                 color: Colors.white,
               ),
             )
@@ -530,566 +596,7 @@ class _StatusToast extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             text,
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MapChip extends StatelessWidget {
-  const _MapChip({
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.onTap,
-    this.dot,
-  });
-
-  final String label;
-  final int count;
-  final bool selected;
-  final VoidCallback onTap;
-  final Color? dot;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: selected ? AppColors.brand : Colors.white,
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: AppShadows.soft,
-          ),
-          child: Row(
-            children: [
-              if (dot != null) ...[
-                Dot(selected ? Colors.white : dot!, size: 7),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: selected ? Colors.white : AppColors.text,
-                ),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                '$count',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: selected
-                      ? Colors.white.withValues(alpha: 0.75)
-                      : AppColors.textTertiary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ClusterBubble extends StatelessWidget {
-  const _ClusterBubble({required this.count, required this.movingShare});
-
-  final int count;
-  final double movingShare;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _RingPainter(movingShare),
-      child: Container(
-        margin: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          shape: BoxShape.circle,
-          boxShadow: AppShadows.soft,
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          '$count',
-          style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w800,
-            color: AppColors.text,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Ring showing the share of moving vehicles in a cluster.
-class _RingPainter extends CustomPainter {
-  _RingPainter(this.share);
-
-  final double share;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final r = Rect.fromLTWH(1.5, 1.5, size.width - 3, size.height - 3);
-    canvas.drawOval(
-      r,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..color = AppColors.lineStrong,
-    );
-    canvas.drawArc(
-      r,
-      -math.pi / 2,
-      math.pi * 2 * share,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..strokeCap = StrokeCap.round
-        ..color = AppColors.brand,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_RingPainter old) => old.share != share;
-}
-
-class _Pulse extends StatelessWidget {
-  const _Pulse({required this.color, required this.size});
-
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = (fleetNow % 1.8) / 1.8;
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Container(
-          width: size * (0.45 + 0.55 * t),
-          height: size * (0.45 + 0.55 * t),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color.withValues(alpha: 0.22 * (1 - t)),
-          ),
-        ),
-        Container(
-          width: size * 0.5,
-          height: size * 0.5,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color.withValues(alpha: 0.12),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _VehicleCard extends StatelessWidget {
-  const _VehicleCard({
-    super.key,
-    required this.vehicle,
-    required this.fix,
-    required this.following,
-    required this.onClose,
-    required this.onFollow,
-    required this.onDetails,
-  });
-
-  final TrackedVehicle vehicle;
-  final LiveFix fix;
-  final bool following;
-  final VoidCallback onClose;
-  final VoidCallback onFollow;
-  final VoidCallback onDetails;
-
-  @override
-  Widget build(BuildContext context) {
-    final v = vehicle;
-    final moving = v.status == VehicleStatus.moving;
-    final demo = v.demo;
-    final pos = fix.pos;
-    final phone = demo?.phone ?? v.simPhone;
-    final subtitle = demo != null
-        ? '${demo.driver} · ${demo.model}'
-        : v.isLinked
-        ? 'Tracker ${v.deviceName}'
-        : 'Not linked · IMEI ${v.imei}';
-    final place =
-        fix.area ??
-        (pos == null
-            ? 'No position'
-            : '${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}');
-    final placeSub =
-        demo?.route.name ??
-        (v.cached
-            ? 'Last known · ${timeAgo(v.lastSeenAt ?? v.lastActivity)}'
-            : 'Updated ${timeAgo(v.lastActivity).toLowerCase()}');
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 14, 8, 16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: AppShadows.float,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      v.title,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.text,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                onPressed: onClose,
-                icon: const Icon(
-                  LucideIcons.x,
-                  size: 18,
-                  color: AppColors.textTertiary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: Row(
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text.rich(
-                      TextSpan(
-                        text: moving ? '${fix.speed}' : since(v.lastActivity),
-                        style: const TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.text,
-                          height: 1.1,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                        ),
-                        children: [
-                          if (moving)
-                            const TextSpan(
-                              text: ' km/h',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Dot(v.status.color, size: 6),
-                        const SizedBox(width: 5),
-                        Text(
-                          v.cached ? 'Last known' : v.status.label,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: v.status == VehicleStatus.offline
-                                ? AppColors.textSecondary
-                                : v.status.color,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 16),
-                Container(width: 1, height: 40, color: AppColors.line),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        place,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.text,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        placeSub,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: Row(
-              children: [
-                if (moving) ...[
-                  _CardAction(
-                    icon: LucideIcons.locate_fixed,
-                    label: following ? 'Following' : 'Follow',
-                    active: following,
-                    onTap: onFollow,
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                if (phone != null) ...[
-                  _CardAction(
-                    icon: LucideIcons.phone,
-                    label: 'Call',
-                    onTap: () =>
-                        openLink(context, Uri(scheme: 'tel', path: phone)),
-                  ),
-                  const SizedBox(width: 8),
-                ] else if (pos != null) ...[
-                  _CardAction(
-                    icon: LucideIcons.map,
-                    tooltip: 'Open in Maps',
-                    onTap: () =>
-                        openLink(context, mapsUri(pos.latitude, pos.longitude)),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: SizedBox(
-                    height: 44,
-                    child: FilledButton(
-                      onPressed: onDetails,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.brand,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        textStyle: const TextStyle(
-                          fontFamily: 'Inter',
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      child: const Text('Details'),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CardAction extends StatelessWidget {
-  const _CardAction({
-    required this.icon,
-    this.label,
-    this.tooltip,
-    required this.onTap,
-    this.active = false,
-  });
-
-  final IconData icon;
-  final String? label;
-  final String? tooltip;
-  final VoidCallback onTap;
-  final bool active;
-
-  @override
-  Widget build(BuildContext context) {
-    final fg = active ? AppColors.brandInk : AppColors.text;
-    final iconWidget = Icon(icon, size: 16, color: fg);
-    final message = tooltip ?? label;
-    final child = SizedBox(
-      height: 44,
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: label == null ? 12 : 14),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            iconWidget,
-            if (label != null) ...[
-              const SizedBox(width: 6),
-              Text(
-                label!,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: fg,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-    return Material(
-      color: active ? AppColors.brandTint : AppColors.fill,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: message == null
-            ? child
-            : Tooltip(message: message, child: child),
-      ),
-    );
-  }
-}
-
-class _SearchSheet extends StatefulWidget {
-  const _SearchSheet();
-
-  @override
-  State<_SearchSheet> createState() => _SearchSheetState();
-}
-
-class _SearchSheetState extends State<_SearchSheet> {
-  String _q = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final q = _q.toLowerCase().replaceAll(' ', '');
-    bool hit(String? s) =>
-        s != null && s.toLowerCase().replaceAll(' ', '').contains(q);
-    final results = fleetSource.vehicles
-        .where(
-          (v) =>
-              q.isEmpty ||
-              hit(v.title) ||
-              hit(v.deviceName) ||
-              hit(v.imei) ||
-              hit(v.demo?.driver),
-        )
-        .toList();
-
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.86,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: TextField(
-              autofocus: true,
-              onChanged: (v) => setState(() => _q = v),
-              style: const TextStyle(fontSize: 15),
-              decoration: const InputDecoration(
-                hintText: 'Truck number, tracker or IMEI',
-                prefixIcon: Icon(
-                  LucideIcons.search,
-                  size: 18,
-                  color: AppColors.textTertiary,
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: ListView.separated(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              itemCount: results.length,
-              separatorBuilder: (_, _) =>
-                  const Divider(indent: 64, endIndent: 16),
-              itemBuilder: (context, i) {
-                final v = results[i];
-                return ListTile(
-                  onTap: () => Navigator.of(context).pop(v),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-                  leading: SizedBox(
-                    width: 32,
-                    child: Center(child: TruckSvg(status: v.status, width: 13)),
-                  ),
-                  title: Text(
-                    v.title,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.text,
-                    ),
-                  ),
-                  subtitle: Text(
-                    v.demo?.driver ??
-                        (v.isLinked ? v.deviceName : 'IMEI ${v.imei}'),
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Dot(v.status.color, size: 6),
-                      const SizedBox(width: 5),
-                      Text(
-                        v.status.label,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
+            style: const TextStyle(fontSize: 12.5, color: Colors.white),
           ),
         ],
       ),

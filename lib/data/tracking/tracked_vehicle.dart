@@ -241,3 +241,19 @@ DateTime? _t(Object? v) {
   final s = v?.toString();
   return (s == null || s.isEmpty) ? null : DateTime.tryParse(s);
 }
+
+/// "30-11-2026 21:28:05" — the stamp format used on cards and headers.
+String formatStamp(DateTime? t, {bool seconds = true}) {
+  if (t == null) return '—';
+  final l = t.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(l.day)}-${two(l.month)}-${l.year} '
+      '${two(l.hour)}:${two(l.minute)}${seconds ? ':${two(l.second)}' : ''}';
+}
+
+/// Where a vehicle is, in words: the demo area name, else coordinates.
+String placeLabel(TrackedVehicle v, LatLng? pos, String? area) {
+  if (area != null) return area;
+  if (pos == null) return 'No position reported yet';
+  return '${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
+}

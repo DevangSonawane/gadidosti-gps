@@ -4,80 +4,95 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/app_widgets.dart';
+import '../../core/widgets/shell_widgets.dart';
 import '../../data/auth/auth_controller.dart';
 import '../../data/fleet.dart' show VehicleStatus;
 import '../../data/tracking/fleet_source.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 
-class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key});
+/// Profile pushed from the drawer / settings, with its own top bar.
+class ProfilePage extends StatelessWidget {
+  const ProfilePage({super.key});
 
-  Future<void> _logout(BuildContext context) async {
-    final ok = await showModalBottomSheet<bool>(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          MediaQuery.paddingOf(ctx).bottom + 16,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Log out of Gadidost GPS?',
+  @override
+  Widget build(BuildContext context) => const Scaffold(
+    backgroundColor: AppColors.canvas,
+    appBar: ShellBar(title: 'Profile', back: true),
+    body: ProfileScreen(),
+  );
+}
+
+/// Asks, then signs out; the app root returns to the login screen.
+Future<void> confirmLogout(BuildContext context) async {
+  final ok = await showModalBottomSheet<bool>(
+    context: context,
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        MediaQuery.paddingOf(ctx).bottom + 16,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Log out of Gadidost GPS?',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              color: AppColors.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Live tracking stops on this device until you sign in again.',
+            style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 52,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              child: const Text('Log out'),
+            ),
+          ),
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text(
+              'Cancel',
               style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
                 color: AppColors.text,
               ),
             ),
-            const SizedBox(height: 6),
-            const Text(
-              'Live tracking stops on this device until you sign in again.',
-              style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              height: 52,
-              child: FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.danger,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  textStyle: const TextStyle(
-                    fontFamily: 'Inter',
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                child: const Text('Log out'),
-              ),
-            ),
-            const SizedBox(height: 6),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text(
-                'Cancel',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.text,
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
-    );
-    // The app root listens to `auth` and returns to the login screen.
-    if (ok == true) await auth.logout();
-  }
+    ),
+  );
+  // The app root listens to `auth` and returns to the login screen.
+  if (ok == true) await auth.logout();
+}
+
+class ProfileScreen extends StatelessWidget {
+  const ProfileScreen({super.key});
+
+  Future<void> _logout(BuildContext context) => confirmLogout(context);
 
   @override
   Widget build(BuildContext context) {
@@ -109,18 +124,6 @@ class ProfileScreen extends StatelessWidget {
         MediaQuery.paddingOf(context).bottom + 12,
       ),
       children: [
-        const Padding(
-          padding: EdgeInsets.only(left: 4, bottom: 16),
-          child: Text(
-            'Profile',
-            style: TextStyle(
-              fontSize: 28,
-              fontWeight: FontWeight.w800,
-              color: AppColors.text,
-              letterSpacing: -0.6,
-            ),
-          ),
-        ),
         _Group(
           children: [
             Padding(
