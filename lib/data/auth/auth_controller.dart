@@ -213,6 +213,29 @@ class AuthController extends ChangeNotifier {
     }
   }
 
+  /// `POST /api/auth/change-password`; keeps this session signed in with the
+  /// fresh token pair the backend returns. Throws [ApiException].
+  Future<void> changePassword(String oldPassword, String newPassword) async {
+    final res = await authorized(
+      (t) => api.changePassword(
+        t,
+        oldPassword: oldPassword,
+        newPassword: newPassword,
+      ),
+    );
+    final data = res['data'] is Map ? _map(res['data']) : res;
+    final tokens = data['tokens'] is Map ? _map(data['tokens']) : data;
+    final access =
+        (tokens['accessToken'] ?? tokens['access_token'])?.toString() ?? '';
+    final refresh =
+        (tokens['refreshToken'] ?? tokens['refresh_token'])?.toString() ?? '';
+    final t = _tokens;
+    if (access.isNotEmpty && t != null) {
+      _tokens = _Tokens(access, refresh.isNotEmpty ? refresh : t.refresh);
+      await _persist();
+    }
+  }
+
   /// The tracking endpoint answered 403 — the page was taken away.
   void markTrackingRevoked() => _setTracking(false);
 

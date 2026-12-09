@@ -1,6 +1,7 @@
 import 'package:latlong2/latlong.dart';
 
 import '../fleet.dart' show VehicleStatus, Vehicle;
+import '../json_read.dart';
 
 /// One GPS device as the UI sees it — built from a Bolt/Roadcast device
 /// object (`/api/tracking/devices`) or from the demo simulation.
@@ -25,6 +26,15 @@ class TrackedVehicle {
     this.lastSeenAt,
     this.position,
     this.demo,
+    this.address,
+    this.odometerKm,
+    this.todayKm,
+    this.fuelPct,
+    this.driverName,
+    this.driverPhone,
+    this.immobilized = false,
+    this.batteryLevel,
+    this.externalPower,
   });
 
   /// Parse one device object from the tracking API.
@@ -36,6 +46,8 @@ class TrackedVehicle {
     final cached = j['source']?.toString() == 'cached';
     final hasPos = lat != null && lng != null && !(lat == 0 && lng == 0);
     final reg = j['truckRegistration']?.toString().trim();
+    final x = J(j);
+    final driver = x.obj(['driver']);
 
     final VehicleStatus status;
     if (cached || !hasPos || (raw?.toLowerCase() == 'offline')) {
@@ -67,6 +79,15 @@ class TrackedVehicle {
       lastSeenAt: _t(j['lastSeenAt']),
       position: hasPos ? LatLng(lat, lng) : null,
       status: status,
+      address: x.str(['address']),
+      odometerKm: x.dbl(['odometer', 'odometerKm', 'odometer_km']),
+      todayKm: x.dbl(['todayKm', 'today_km']),
+      fuelPct: x.dbl(['fuelPct', 'fuel_pct']),
+      driverName: driver.str(['name']) ?? x.str(['driverName']),
+      driverPhone: driver.str(['phone']) ?? x.str(['driverPhone']),
+      immobilized: x.boolean(['immobilized']) ?? false,
+      batteryLevel: x.dbl(['batteryLevel', 'battery_level']),
+      externalPower: x.boolean(['external_power', 'externalPower']),
     );
   }
 
@@ -95,6 +116,25 @@ class TrackedVehicle {
 
   /// Demo-only extras (driver, model, route); null for live devices.
   final Vehicle? demo;
+
+  /// Reverse-geocoded street address (backend-cached), when known.
+  final String? address;
+
+  /// Vendor `totalDistance` as the backend reports it.
+  final double? odometerKm;
+
+  /// Distance since 00:00 IST, from the position history.
+  final double? todayKm;
+
+  /// Fuel level, only when a sensor reports one.
+  final double? fuelPct;
+  final String? driverName;
+  final String? driverPhone;
+
+  /// True only once a confirmed immobilize command is on the device.
+  final bool immobilized;
+  final double? batteryLevel;
+  final bool? externalPower;
 
   String get id => imei.isNotEmpty ? imei : (deviceId ?? deviceName);
 
@@ -133,6 +173,15 @@ class TrackedVehicle {
     position: position,
     status: status,
     demo: demo,
+    address: address,
+    odometerKm: odometerKm,
+    todayKm: todayKm,
+    fuelPct: fuelPct,
+    driverName: driverName,
+    driverPhone: driverPhone,
+    immobilized: immobilized,
+    batteryLevel: batteryLevel,
+    externalPower: externalPower,
   );
 }
 
@@ -251,9 +300,11 @@ String formatStamp(DateTime? t, {bool seconds = true}) {
       '${two(l.hour)}:${two(l.minute)}${seconds ? ':${two(l.second)}' : ''}';
 }
 
-/// Where a vehicle is, in words: the demo area name, else coordinates.
+/// Where a vehicle is, in words: the demo area name, the backend's
+/// address, else coordinates.
 String placeLabel(TrackedVehicle v, LatLng? pos, String? area) {
   if (area != null) return area;
+  if (v.address != null) return v.address!;
   if (pos == null) return 'No position reported yet';
   return '${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
 }

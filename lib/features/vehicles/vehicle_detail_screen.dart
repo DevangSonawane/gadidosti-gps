@@ -396,16 +396,16 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     final sinceAt = demo == null
         ? null
         : DateTime.now().subtract(Duration(minutes: demo.statusMinutes));
-    final phone = v.simPhone ?? demo?.phone;
+    final phone = v.driverPhone ?? v.simPhone ?? demo?.phone;
     String two(int n) => n.toString().padLeft(2, '0');
     String hhmm(Duration d) => '${two(d.inHours)}:${two(d.inMinutes % 60)}';
     final todayKm = todayKmOf(v);
     final odo = odometerOf(v);
     // Demo-only derived figures: today's running time at ~35 km/h, the rest
-    // of the day parked.
+    // of the day parked. Live devices only get the backend's real today-km.
     final now = DateTime.now();
     final dayStart = DateTime(now.year, now.month, now.day);
-    final runToday = todayKm == null
+    final runToday = todayKm == null || demo == null
         ? null
         : Duration(minutes: (todayKm / 35 * 60).round());
     final parkToday = runToday == null
@@ -477,7 +477,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       row(
         Icons.person,
         Text(
-          demo?.driver ?? 'Driver',
+          driverOf(v) ?? 'Driver',
           style: TextStyle(fontSize: 14, color: p.text),
         ),
         trailing: IconButton(
@@ -544,12 +544,14 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         middle: 'Distance',
         cells: [
           _Cell(
-            todayKm == null ? '--' : '${(todayKm * 0.27).round()} km',
+            todayKm == null || demo == null
+                ? '--'
+                : '${(todayKm * 0.27).round()} km',
             'From Last Stop',
             _cDist,
           ),
           _Cell(
-            todayKm == null ? '--' : '${todayKm.round()} km',
+            todayKm == null ? '--' : '${todayKm.toStringAsFixed(1)} km',
             'Total',
             _cDist,
           ),

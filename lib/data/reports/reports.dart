@@ -1,8 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:latlong2/latlong.dart';
 
+import '../auth/auth_controller.dart';
 import '../fleet.dart';
+import '../json_read.dart';
 import '../tracking/fleet_source.dart';
 import '../tracking/tracked_vehicle.dart';
 
@@ -249,7 +253,9 @@ class ExpiryRow {
   });
 
   final String vehicle;
-  final DateTime expires;
+
+  /// Null when no expiry date has been set for the vehicle.
+  final DateTime? expires;
   final ExpiryStatus status;
 }
 
@@ -294,8 +300,8 @@ class PlaybackData {
 // ─── Source ──────────────────────────────────────────────────────────────
 
 /// History, reports and account data that the live position feed doesn't
-/// carry. The live implementation is where the vendor's report APIs plug in;
-/// until then it returns nothing and screens show "No Data".
+/// carry. The live implementation reads the backend's own position history
+/// (`gps_position_history` / `gps_alerts`, filled by its GPS poller).
 abstract class ReportSource {
   Future<List<TravelRow>> travel(DateTimeRange2 r);
   Future<List<TravelRow>> travelDays(String id, DateTimeRange2 r);
@@ -311,53 +317,631 @@ abstract class ReportSource {
   Future<List<ExpiryRow>> expiry();
   Future<PlaybackData> playback(String id, DateTimeRange2 r);
 
-  /// Throws [UnsupportedError] when the backend has no endpoint yet.
+  /// Throws [ApiException] (e.g. wrong old password) or [UnsupportedError].
   Future<void> changePassword(String oldPassword, String newPassword);
+
+  /// Ask the backend to cut ([on]) or restore the engine. Throws
+  /// [ApiException]; the backend answers 501 until the vendor relay exists.
+  Future<void> immobilize(String id, {required bool on});
+
+  /// Every past immobilize attempt for [id], newest first.
+  Future<List<ImmobilizeCommand>> immobilizeHistory(String id);
+}
+
+class ImmobilizeCommand {
+  const ImmobilizeCommand({
+    required this.on,
+    required this.status,
+    required this.at,
+    this.note,
+  });
+
+  final bool on;
+
+  /// `pending`, `sent`, `confirmed` or `failed`.
+  final String status;
+  final DateTime? at;
+  final String? note;
 }
 
 ReportSource get reports => fleetSource.isDemo ? _demo : const _LiveReports();
 
 final _demo = _DemoReports();
 
+/// Reads the backend's reporting endpoints (all scoped server-side to the
+/// devices this account was granted).
 class _LiveReports implements ReportSource {
   const _LiveReports();
 
-  // TODO(api): wire these to the reporting endpoints.
+  // ─── Plumbing ──────────────────────────────────────────────────────────
+
+  Future<Map<String, dynamic>> _get(String path, [Map<String, dynamic>? q]) =>
+      auth.authorized((t) => api.getJson(t, path, query: q));
+
+  static Map<String, dynamic> _range(DateTimeRange2 r) => {
+    'from': isoParam(r.from),
+    'to': isoParam(r.to),
+  };
+
+  static String _enc(String id) => Uri.encodeComponent(id);
+
+  // ─── Reports ───────────────────────────────────────────────────────────
+
   @override
-  Future<List<TravelRow>> travel(DateTimeRange2 r) async => const [];
+  Future<List<TravelRow>> travel(DateTimeRange2 r) async {
+    final res = await _get('/api/tracking/reports/travel', _range(r));
+    return [
+      for (final j in listOf(res, ['vehicles', 'rows', 'items'])) travelRow(j),
+    ];
+  }
+
   @override
-  Future<List<TravelRow>> travelDays(String id, DateTimeRange2 r) async =>
-      const [];
+  Future<List<TravelRow>> travelDays(String id, DateTimeRange2 r) async {
+    final res = await _get(
+      '/api/tracking/reports/travel/${_enc(id)}/days',
+      _range(r),
+    );
+    return [
+      for (final j in listOf(res, ['days', 'rows', 'items']))
+        travelRow(j, fallbackId: id),
+    ];
+  }
+
   @override
-  Future<List<TripRow>> trips(DateTimeRange2 r) async => const [];
+  Future<List<TripRow>> trips(DateTimeRange2 r) async {
+    final res = await _get('/api/tracking/reports/trips', _range(r));
+    return [
+      for (final j in listOf(res, ['vehicles', 'rows', 'items'])) tripRow(j),
+    ];
+  }
+
   @override
-  Future<List<Trip>> tripList(String id, DateTimeRange2 r) async => const [];
+  Future<List<Trip>> tripList(String id, DateTimeRange2 r) async {
+    final res = await _get(
+      '/api/tracking/reports/trips/${_enc(id)}',
+      _range(r),
+    );
+    final list = listOf(res, ['trips', 'rows', 'items']);
+    return [
+      for (var i = 0; i < list.length; i++)
+        trip(list[i], i + 1, fallbackId: id),
+    ];
+  }
+
   @override
-  Future<List<StoppageRow>> stoppage(DateTimeRange2 r) async => const [];
+  Future<List<StoppageRow>> stoppage(DateTimeRange2 r) async {
+    final res = await _get('/api/tracking/reports/stoppage', _range(r));
+    return [
+      for (final j in listOf(res, ['vehicles', 'rows', 'items']))
+        stoppageRow(j),
+    ];
+  }
+
   @override
-  Future<List<Stop>> stops(String id, DateTimeRange2 r) async => const [];
+  Future<List<Stop>> stops(String id, DateTimeRange2 r) async {
+    final res = await _get(
+      '/api/tracking/reports/stoppage/${_enc(id)}',
+      _range(r),
+    );
+    final list = listOf(res, ['stops', 'rows', 'items']);
+    return [for (var i = 0; i < list.length; i++) stop(list[i], i)];
+  }
+
   @override
-  Future<List<DistanceRow>> distance(DateTimeRange2 r) async => const [];
+  Future<List<DistanceRow>> distance(DateTimeRange2 r) async {
+    final res = await _get('/api/tracking/reports/distance', _range(r));
+    return [
+      for (final j in listOf(res, ['vehicles', 'rows', 'items']))
+        DistanceRow(
+          vehicle: vehicleLabel(j),
+          km:
+              j.dbl(['total_km', 'totalKm', 'km', 'distance_km', 'distance']) ??
+              0,
+        ),
+    ];
+  }
+
   @override
-  Future<List<PortSummary>> ports(DateTime day) async => const [];
+  Future<List<PortSummary>> ports(DateTime day) async {
+    final res = await _get('/api/tracking/reports/ports', {
+      'date': dayParam(day),
+    });
+    return [
+      for (final j in listOf(res, ['vehicles', 'rows', 'items']))
+        portSummary(j),
+    ];
+  }
+
   @override
   Future<List<PortEvent>> portEvents(
     String id,
     String port,
     DateTime day,
-  ) async => const [];
+  ) async {
+    final apiPort = portParam(port);
+    // Only IGN and Power are recorded in the position history.
+    if (apiPort == null) return const [];
+    final res = await _get('/api/tracking/reports/ports/${_enc(id)}', {
+      'date': dayParam(day),
+      'port': apiPort,
+    });
+    return [
+      for (final j in listOf(res, ['events', 'intervals', 'rows', 'items']))
+        portEvent(j),
+    ];
+  }
+
+  // ─── Alerts, playback, account ─────────────────────────────────────────
+
   @override
-  Future<List<AlertItem>> alerts(DateTime day) async => const [];
+  Future<List<AlertItem>> alerts(DateTime day) async {
+    final res = await _get('/api/tracking/alerts', {'date': dayParam(day)});
+    final list = [
+      for (final j in listOf(res, ['alerts', 'rows', 'items'])) alertItem(j),
+    ]..sort((a, b) => b.at.compareTo(a.at));
+    return list;
+  }
+
   @override
-  Future<List<Announcement>> announcements() async => const [];
+  Future<List<Announcement>> announcements() async {
+    final res = await _get('/api/announcements');
+    final list = [
+      for (final j in listOf(res, ['announcements', 'items', 'rows']))
+        Announcement(
+          title: j.str(['title']) ?? '',
+          body: j.str(['body', 'message', 'text']) ?? '',
+          at:
+              j.time(['created_at', 'published_at', 'publishedAt', 'date']) ??
+              DateTime.now(),
+        ),
+    ]..sort((a, b) => b.at.compareTo(a.at));
+    return list;
+  }
+
   @override
-  Future<List<ExpiryRow>> expiry() async => const [];
+  Future<List<ExpiryRow>> expiry() async {
+    final res = await _get('/api/tracking/expiry');
+    return [
+      for (final j in listOf(res, ['devices', 'vehicles', 'rows', 'items']))
+        expiryRow(j),
+    ];
+  }
+
   @override
-  Future<PlaybackData> playback(String id, DateTimeRange2 r) async =>
-      PlaybackData.empty;
+  Future<PlaybackData> playback(String id, DateTimeRange2 r) async {
+    // ~1 point per 10 s is plenty for the map; long ranges thin further.
+    final hours = r.span.inHours;
+    final interval = hours <= 24 ? 10 : (hours <= 72 ? 30 : 60);
+    final res = await auth.authorized(
+      (t) => api.history(
+        t,
+        id,
+        from: isoParam(r.from),
+        to: isoParam(r.to),
+        intervalSec: interval,
+      ),
+    );
+    return playbackData(res);
+  }
+
   @override
-  Future<void> changePassword(String o, String n) async =>
-      throw UnsupportedError('Changing the password isn’t available yet.');
+  Future<void> changePassword(String o, String n) => auth.changePassword(o, n);
+
+  @override
+  Future<void> immobilize(String id, {required bool on}) async {
+    await auth.authorized((t) => api.immobilize(t, id, on: on));
+  }
+
+  @override
+  Future<List<ImmobilizeCommand>> immobilizeHistory(String id) async {
+    final res = await _get(
+      '/api/tracking/devices/${_enc(id)}/immobilize/history',
+    );
+    final list = [
+      for (final j in listOf(res, ['history', 'commands', 'items', 'rows']))
+        ImmobilizeCommand(
+          on: (j.str(['action']) ?? 'on') == 'on',
+          status: j.str(['status']) ?? 'failed',
+          at: j.time(['sent_at', 'created_at', 'requested_at', 'at']),
+          note: j.str(['note', 'message']),
+        ),
+    ];
+    list.sort((a, b) => (b.at ?? DateTime(0)).compareTo(a.at ?? DateTime(0)));
+    return list;
+  }
+}
+
+// ─── Response mapping (lenient: snake_case or camelCase) ─────────────────
+
+/// `from`/`to` query value: ISO-8601 (UTC, so the offset is explicit).
+String isoParam(DateTime t) => t.toUtc().toIso8601String();
+
+/// `date` query value: `YYYY-MM-DD` of the local (IST) day.
+String dayParam(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+String? _imeiOf(J j) => j.str(['imei', 'device_imei', 'deviceImei']);
+
+/// The plate (or tracker name / IMEI) to show for a report row.
+@visibleForTesting
+String vehicleLabel(J j, {String? fallbackId}) {
+  final reg = j.str([
+    'truckRegistration',
+    'truck_registration',
+    'registration',
+  ]);
+  if (reg != null) return prettyPlate(reg);
+  final imei = _imeiOf(j) ?? fallbackId;
+  final known = imei == null ? null : _known(imei);
+  if (known != null) return known.title;
+  return j.str(['name', 'device_name', 'vehicle']) ?? imei ?? '—';
+}
+
+TrackedVehicle? _known(String imei) {
+  try {
+    return fleetSource.byId(imei);
+  } catch (_) {
+    return null; // No fleet started (tests).
+  }
+}
+
+String _place(
+  J j,
+  List<String> addressKeys,
+  List<String> lat,
+  List<String> lng,
+) {
+  final a = j.str(addressKeys);
+  if (a != null) return a;
+  final la = j.dbl(lat), lo = j.dbl(lng);
+  if (la == null || lo == null) return '—';
+  return '${la.toStringAsFixed(5)}, ${lo.toStringAsFixed(5)}';
+}
+
+int _odo(J j, List<String> keys) => (j.dbl(keys) ?? 0).round();
+
+@visibleForTesting
+TravelRow travelRow(J j, {String? fallbackId}) {
+  final start = j.obj(['start']), end = j.obj(['end']);
+  return TravelRow(
+    vehicle: vehicleLabel(j, fallbackId: fallbackId),
+    id: _imeiOf(j) ?? fallbackId,
+    company: j.str(['company', 'company_name']) ?? '',
+    km: j.dbl(['km', 'distance_km', 'total_km']) ?? 0,
+    running: j.secs(['running', 'running_time']),
+    idle: j.secs(['idle', 'idle_time']),
+    stop: j.secs(['stop', 'stop_time', 'stopped']),
+    inactive: j.secs(['inactive', 'inactive_time']),
+    startOdo:
+        _odo(j, ['start_odometer', 'start_odometer_km', 'startOdo']) +
+        _odo(start, ['odometer', 'odometer_km']),
+    endOdo:
+        _odo(j, ['end_odometer', 'end_odometer_km', 'endOdo']) +
+        _odo(end, ['odometer', 'odometer_km']),
+    startLocation: !start.isEmpty
+        ? _place(start, ['address', 'location'], ['lat', 'latitude'], [
+            'lng',
+            'longitude',
+          ])
+        : _place(
+            j,
+            ['start_address', 'start_location'],
+            ['start_lat', 'start_latitude'],
+            ['start_lng', 'start_longitude'],
+          ),
+    endLocation: !end.isEmpty
+        ? _place(end, ['address', 'location'], ['lat', 'latitude'], [
+            'lng',
+            'longitude',
+          ])
+        : _place(
+            j,
+            ['end_address', 'end_location'],
+            ['end_lat', 'end_latitude'],
+            ['end_lng', 'end_longitude'],
+          ),
+    avgSpeed: j.integer(['avg_speed', 'average_speed', 'avgSpeed']) ?? 0,
+    maxSpeed: j.integer(['max_speed', 'maxSpeed']) ?? 0,
+    alerts: j.integer(['alerts', 'alert_count', 'alerts_count']) ?? 0,
+    date: j.time(['date', 'day']),
+  );
+}
+
+@visibleForTesting
+TripRow tripRow(J j) {
+  final imei = _imeiOf(j) ?? '';
+  final v = _known(imei);
+  return TripRow(
+    vehicle: vehicleLabel(j),
+    id: imei,
+    trips: j.integer(['trips', 'trip_count', 'trips_count']) ?? 0,
+    km: j.dbl(['km', 'distance_km', 'total_km']) ?? 0,
+    running: j.secs(['running', 'running_time']),
+    idle: j.secs(['idle', 'idle_time']),
+    stop: j.secs(['stop', 'stop_time']),
+    avgSpeed: j.integer(['avg_speed', 'average_speed']) ?? 0,
+    maxSpeed: j.integer(['max_speed']) ?? 0,
+    overSpeed: j.integer(['overspeed', 'over_speed', 'overspeed_count']) ?? 0,
+    alerts: j.integer(['alerts', 'alert_count', 'alerts_count']) ?? 0,
+    driver:
+        j.str(['driver_name', 'driverName']) ??
+        j.obj(['driver']).str(['name']) ??
+        (v == null ? null : driverOf(v)) ??
+        '',
+  );
+}
+
+@visibleForTesting
+Trip trip(J j, int n, {String? fallbackId}) {
+  final v = fallbackId == null ? null : _known(fallbackId);
+  final start = j.obj(['start']), end = j.obj(['end']);
+  final startAt =
+      j.time(['start_time', 'started_at', 'start_at', 'from', 'start']) ??
+      start.time(['time', 'at', 'recorded_at']) ??
+      DateTime.now();
+  final endAt =
+      j.time(['end_time', 'ended_at', 'end_at', 'to', 'end']) ??
+      end.time(['time', 'at', 'recorded_at']) ??
+      startAt;
+  return Trip(
+    no: j.integer(['no', 'trip_no', 'index']) ?? n,
+    driver:
+        j.str(['driver_name', 'driverName']) ??
+        j.obj(['driver']).str(['name']) ??
+        (v == null ? null : driverOf(v)) ??
+        'Driver',
+    start: startAt,
+    end: endAt,
+    startOdo:
+        _odo(j, ['start_odometer', 'start_odometer_km']) +
+        _odo(start, ['odometer', 'odometer_km']),
+    endOdo:
+        _odo(j, ['end_odometer', 'end_odometer_km']) +
+        _odo(end, ['odometer', 'odometer_km']),
+    startLocation: start.isEmpty
+        ? _place(j, ['start_address', 'start_location'], ['start_lat'], [
+            'start_lng',
+          ])
+        : _place(start, ['address', 'location'], ['lat', 'latitude'], [
+            'lng',
+            'longitude',
+          ]),
+    endLocation: end.isEmpty
+        ? _place(j, ['end_address', 'end_location'], ['end_lat'], ['end_lng'])
+        : _place(end, ['address', 'location'], ['lat', 'latitude'], [
+            'lng',
+            'longitude',
+          ]),
+    running: j.secs(['running', 'running_time']),
+    idle: j.secs(['idle', 'idle_time']),
+    stop: j.secs(['stop', 'stop_time']),
+    km: j.dbl(['km', 'distance_km']) ?? 0,
+    avgSpeed: j.integer(['avg_speed', 'average_speed']) ?? 0,
+    maxSpeed: j.integer(['max_speed']) ?? 0,
+    alerts: j.integer(['alerts', 'alert_count', 'alerts_count']) ?? 0,
+    overSpeed: j.integer(['overspeed', 'over_speed', 'overspeed_count']) ?? 0,
+  );
+}
+
+@visibleForTesting
+StoppageRow stoppageRow(J j) => StoppageRow(
+  vehicle: vehicleLabel(j),
+  id: _imeiOf(j) ?? '',
+  company: j.str(['company', 'company_name']) ?? '',
+  stop: j.secs(['stop', 'stop_time', 'stopped', 'total_stop']),
+  running: j.secs(['running', 'running_time']),
+  idle: j.secs(['idle', 'idle_time']),
+  avgSpeed: j.integer(['avg_speed', 'average_speed']) ?? 0,
+  maxSpeed: j.integer(['max_speed']) ?? 0,
+  km: j.dbl(['km', 'distance_km']) ?? 0,
+  totalStops:
+      j.integer(['total_stops', 'stops', 'stop_count', 'stops_count']) ?? 0,
+);
+
+@visibleForTesting
+Stop stop(J j, int i) {
+  final arrival =
+      j.time(['arrival', 'arrived_at', 'start', 'start_time', 'from']) ??
+      DateTime.now();
+  final departure =
+      j.time(['departure', 'departed_at', 'end', 'end_time', 'to']) ?? arrival;
+  final dur = j.secs(['duration', 'stop', 'stop_time']);
+  return Stop(
+    index: j.integer(['index', 'no']) ?? i,
+    location: _place(j, ['address', 'location'], ['lat', 'latitude'], [
+      'lng',
+      'longitude',
+    ]),
+    duration: dur == Duration.zero ? departure.difference(arrival) : dur,
+    arrival: arrival,
+    departure: departure,
+    alerts: j.integer(['alerts', 'alert_count']) ?? 0,
+    km: j.dbl(['km', 'distance_km']) ?? 0,
+    running: j.secs(['running', 'running_time']),
+  );
+}
+
+/// App port name → backend `port` param (`IGN` / `Power`), null if the
+/// backend doesn't record that port.
+@visibleForTesting
+String? portParam(String port) => switch (port.toLowerCase()) {
+  'ign' || 'ignition' || 'ignition/acc' || 'acc' => 'IGN',
+  'power' => 'Power',
+  _ => null,
+};
+
+String _portLabel(String p) => portParam(p) == 'IGN' ? 'Ignition/ACC' : p;
+
+PortStat _portStat(String name, J s) => PortStat(
+  port: _portLabel(name),
+  openCount: s.integer(['on_count', 'onCount', 'open_count', 'openCount']) ?? 0,
+  openFor: s.secs(['on', 'on_time', 'open', 'open_time', 'on_duration']),
+  closeCount:
+      s.integer(['off_count', 'offCount', 'close_count', 'closeCount']) ?? 0,
+  closeFor: s.secs(['off', 'off_time', 'close', 'close_time', 'off_duration']),
+);
+
+@visibleForTesting
+PortSummary portSummary(J j) {
+  final raw = j.any(['ports']);
+  final stats = <PortStat>[];
+  if (raw is List) {
+    for (final x in raw) {
+      if (x is Map) {
+        final s = J(x);
+        stats.add(_portStat(s.str(['port', 'name']) ?? '?', s));
+      }
+    }
+  } else if (raw is Map) {
+    for (final e in raw.entries) {
+      stats.add(_portStat('${e.key}', J.of(e.value)));
+    }
+  } else {
+    // Flat: { ign: {...}, power: {...} }.
+    for (final name in const ['IGN', 'Power']) {
+      final s = j.obj([name]);
+      if (!s.isEmpty) stats.add(_portStat(name, s));
+    }
+  }
+  return PortSummary(
+    vehicle: vehicleLabel(j),
+    id: _imeiOf(j) ?? '',
+    ports: stats,
+  );
+}
+
+@visibleForTesting
+PortEvent portEvent(J j) {
+  final from =
+      j.time(['from', 'start', 'started_at', 'start_time']) ?? DateTime.now();
+  final to = j.time(['to', 'end', 'ended_at', 'end_time']) ?? from;
+  final dur = j.secs(['duration']);
+  final state = j.str(['state', 'status', 'value']);
+  return PortEvent(
+    on:
+        j.boolean(['on', 'is_on']) ??
+        (state == null ? true : state.toLowerCase() == 'on'),
+    duration: dur == Duration.zero ? to.difference(from) : dur,
+    fromLocation: _place(
+      j,
+      ['from_address', 'start_address', 'from_location', 'start_location'],
+      ['from_lat', 'start_lat'],
+      ['from_lng', 'start_lng'],
+    ),
+    from: from,
+    toLocation: _place(
+      j,
+      ['to_address', 'end_address', 'to_location', 'end_location'],
+      ['to_lat', 'end_lat'],
+      ['to_lng', 'end_lng'],
+    ),
+    to: to,
+  );
+}
+
+/// `power_cut` → "Power Cut"; overspeed carries its speed.
+@visibleForTesting
+String alertLabel(String type, String? value) {
+  final words = type
+      .split(RegExp(r'[_\s]+'))
+      .where((w) => w.isNotEmpty)
+      .map((w) => w == 'sos' ? 'SOS' : w[0].toUpperCase() + w.substring(1))
+      .join(' ');
+  if (value == null) return words;
+  return switch (type) {
+    'overspeed' => '$words (${double.tryParse(value)?.round() ?? value} km/h)',
+    'low_battery' => '$words (${double.tryParse(value)?.round() ?? value}%)',
+    'sos' => '$words ($value)',
+    _ => words,
+  };
+}
+
+@visibleForTesting
+AlertItem alertItem(J j) {
+  final type = j.str(['type']) ?? 'alert';
+  return AlertItem(
+    vehicle: vehicleLabel(j),
+    type: j.str(['label']) ?? alertLabel(type, j.str(['value'])),
+    at: j.time(['occurred_at', 'time', 'at', 'created_at']) ?? DateTime.now(),
+    location: _place(j, ['address', 'location'], ['latitude', 'lat'], [
+      'longitude',
+      'lng',
+    ]),
+  );
+}
+
+@visibleForTesting
+ExpiryRow expiryRow(J j) {
+  final at = j.time(['expires_at', 'expiresAt', 'expiry', 'gps_expiry_date']);
+  final st = (j.str(['status']) ?? '').toLowerCase().replaceAll(' ', '_');
+  final now = DateTime.now();
+  final status = switch (st) {
+    'active' => ExpiryStatus.active,
+    'expired' => ExpiryStatus.expired,
+    'soon' ||
+    'soon_expired' ||
+    'expiring' ||
+    'expiring_soon' => ExpiryStatus.soon,
+    'inactive' || 'unknown' || 'not_set' => ExpiryStatus.inactive,
+    _ when at == null => ExpiryStatus.inactive,
+    _ when at.isBefore(now) => ExpiryStatus.expired,
+    _ when at.difference(now).inDays < 30 => ExpiryStatus.soon,
+    _ => ExpiryStatus.active,
+  };
+  return ExpiryRow(vehicle: vehicleLabel(j), expires: at, status: status);
+}
+
+@visibleForTesting
+PlaybackData playbackData(Map<String, dynamic> res) {
+  final d = objOf(res);
+  const dist = Distance();
+  final pts = <PlaybackPoint>[];
+  var km = 0.0;
+  for (final p in d.list(['points', 'positions', 'history'])) {
+    final lat = p.dbl(['lat', 'latitude']), lng = p.dbl(['lng', 'longitude']);
+    if (lat == null || lng == null || (lat == 0 && lng == 0)) continue;
+    final pos = LatLng(lat, lng);
+    if (pts.isNotEmpty) {
+      km += dist.as(LengthUnit.Meter, pts.last.pos, pos) / 1000;
+    }
+    pts.add(
+      PlaybackPoint(
+        pos,
+        p.time(['recorded_at', 'time', 'at', 'timestamp']) ?? DateTime.now(),
+        p.integer(['speed']) ?? 0,
+        p.dbl(['course', 'heading']) ?? 0,
+        km,
+      ),
+    );
+  }
+  final stops = <(LatLng, Duration)>[];
+  for (final s in d.list(['stops'])) {
+    final lat = s.dbl(['lat', 'latitude']), lng = s.dbl(['lng', 'longitude']);
+    if (lat == null || lng == null) continue;
+    var dur = s.secs(['duration']);
+    if (dur == Duration.zero) {
+      final a = s.time(['arrival', 'start', 'from']);
+      final b = s.time(['departure', 'end', 'to']);
+      if (a != null && b != null) dur = b.difference(a);
+    }
+    stops.add((LatLng(lat, lng), dur));
+  }
+  final totals = d.obj(['totals', 'summary']);
+  J pick(List<String> k) => totals.any(k) != null ? totals : d;
+  final tripsK = ['trips', 'trip_count', 'trips_count'];
+  final kmK = ['km', 'total_km', 'distance_km'];
+  final alertsK = ['alerts', 'alert_count', 'alerts_count'];
+  final tripsV = pick(tripsK).any(tripsK);
+  final alertsV = pick(alertsK).any(alertsK);
+  return PlaybackData(
+    points: pts,
+    stops: stops,
+    trips: tripsV is List ? tripsV.length : (pick(tripsK).integer(tripsK) ?? 0),
+    km: pick(kmK).dbl(kmK) ?? km,
+    alerts: alertsV is List
+        ? alertsV.length
+        : (pick(alertsK).integer(alertsK) ?? 0),
+  );
 }
 
 /// Deterministic sample data from the demo fleet, so every screen can be
@@ -695,6 +1279,16 @@ class _DemoReports implements ReportSource {
     await Future<void>.delayed(const Duration(milliseconds: 600));
     throw UnsupportedError('Demo account — password can’t be changed.');
   }
+
+  @override
+  Future<void> immobilize(String id, {required bool on}) async {
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    throw UnsupportedError('Demo account — no command was sent.');
+  }
+
+  @override
+  Future<List<ImmobilizeCommand>> immobilizeHistory(String id) =>
+      _wait(const []);
 }
 
 // ─── Formatting ──────────────────────────────────────────────────────────
@@ -748,14 +1342,18 @@ String odoDigits(int km) => km.clamp(0, 9999999).toString().padLeft(7, '0');
 
 String placeOf(TrackedVehicle v, LiveFix f) => placeLabel(v, f.pos, f.area);
 
-/// Demo-only helper: today's km for [v], else null.
-double? todayKmOf(TrackedVehicle v) => v.demo?.todayKm.toDouble();
+/// Today's km for [v] (backend `todayKm`, or the demo figure), else null.
+double? todayKmOf(TrackedVehicle v) => v.todayKm ?? v.demo?.todayKm.toDouble();
 
-/// Demo-only helper: odometer for [v], else null.
-int? odometerOf(TrackedVehicle v) => v.demo?.odometerKm;
+/// Odometer for [v], else null.
+int? odometerOf(TrackedVehicle v) =>
+    v.odometerKm?.round() ?? v.demo?.odometerKm;
 
-/// Demo-only helper: fuel % for [v], else null.
-int? fuelOf(TrackedVehicle v) => v.demo?.fuelPct;
+/// Fuel % for [v], else null.
+int? fuelOf(TrackedVehicle v) => v.fuelPct?.round() ?? v.demo?.fuelPct;
+
+/// Driver name for [v], else null.
+String? driverOf(TrackedVehicle v) => v.driverName ?? v.demo?.driver;
 
 /// The demo [Vehicle] behind [v], if any.
 Vehicle? demoOf(TrackedVehicle v) => v.demo;

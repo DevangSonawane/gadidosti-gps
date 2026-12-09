@@ -11,6 +11,7 @@ import '../../core/widgets/shell_widgets.dart';
 import '../../data/auth/auth_controller.dart';
 import '../../data/parking.dart';
 import '../../data/tracking/fleet_source.dart';
+import '../../core/network/api_client.dart';
 import '../../data/reports/reports.dart';
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/tracked_vehicle.dart';
@@ -93,6 +94,9 @@ class _HomeShellState extends State<HomeShell>
     _statusFilter.dispose();
     super.dispose();
   }
+
+  /// A left-edge swipe is pulling the menu open.
+  bool _edgeDrag = false;
 
   void _openMenu() {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -257,6 +261,34 @@ class _HomeShellState extends State<HomeShell>
                         ),
                       ),
                     ),
+                    // Swipe right from the left edge to pull the menu open.
+                    // Edge-only so it doesn't fight map panning or lists.
+                    if (t == 0 || _edgeDrag)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 24,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onHorizontalDragStart: (_) {
+                            _edgeDrag = true;
+                            FocusManager.instance.primaryFocus?.unfocus();
+                          },
+                          onHorizontalDragCancel: () {
+                            _edgeDrag = false;
+                            if (_menu.value > 0) _closeMenu();
+                          },
+                          onHorizontalDragUpdate: (d) =>
+                              _menu.value += d.primaryDelta! / (w * 0.657),
+                          onHorizontalDragEnd: (d) {
+                            _edgeDrag = false;
+                            (d.primaryVelocity ?? 0) > 200 || _menu.value > 0.5
+                                ? _menu.forward()
+                                : _closeMenu();
+                          },
+                        ),
+                      ),
                   ],
                 );
               },
@@ -521,7 +553,11 @@ class _ChangePasswordState extends State<_ChangePassword> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e is UnsupportedError ? e.message : 'Something went wrong';
+          _error = switch (e) {
+            UnsupportedError(:final message) => message,
+            ApiException(:final message) => message,
+            _ => 'Something went wrong',
+          };
         });
       }
     }

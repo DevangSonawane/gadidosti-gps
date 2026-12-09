@@ -13,6 +13,7 @@ class ApiException implements Exception {
   bool get isForbidden => statusCode == 403;
   bool get isNotFound => statusCode == 404;
   bool get isNetwork => statusCode == null;
+  bool get isNotImplemented => statusCode == 501;
 
   @override
   String toString() => 'ApiException($statusCode): $message';
@@ -111,6 +112,102 @@ class ApiClient {
     () => _dio.patch<Map<String, dynamic>>(
       '/api/tracking/devices/${Uri.encodeComponent(imei)}/link-truck',
       data: {'registration': registration},
+      options: _auth(token),
+    ),
+  );
+
+  // ─── History, reports & alerts (built from `gps_position_history`) ─────
+
+  /// Any `GET` on the reporting surface, e.g.
+  /// `/api/tracking/reports/trips` with `{from, to}`.
+  Future<Map<String, dynamic>> getJson(
+    String token,
+    String path, {
+    Map<String, dynamic>? query,
+  }) => _send(
+    () => _dio.get<Map<String, dynamic>>(
+      path,
+      queryParameters: query == null
+          ? null
+          : {
+              for (final e in query.entries)
+                if (e.value != null) e.key: e.value,
+            },
+      options: _auth(token),
+    ),
+  );
+
+  /// `GET /api/tracking/devices/{imei}/history` — Playback.
+  Future<Map<String, dynamic>> history(
+    String token,
+    String imei, {
+    required String from,
+    required String to,
+    int? intervalSec,
+  }) => getJson(
+    token,
+    '/api/tracking/devices/${Uri.encodeComponent(imei)}/history',
+    query: {'from': from, 'to': to, 'interval_sec': intervalSec},
+  );
+
+  // ─── Immobilize (admin/staff; always 501 until the vendor relay is wired)
+
+  /// `POST /api/tracking/devices/{imei}/immobilize` with `{action: on|off}`.
+  Future<Map<String, dynamic>> immobilize(
+    String token,
+    String imei, {
+    required bool on,
+  }) => _send(
+    () => _dio.post<Map<String, dynamic>>(
+      '/api/tracking/devices/${Uri.encodeComponent(imei)}/immobilize',
+      data: {'action': on ? 'on' : 'off'},
+      options: _auth(token),
+    ),
+  );
+
+  /// `GET /api/tracking/devices/{imei}/immobilize/history`.
+  Future<Map<String, dynamic>> immobilizeHistory(String token, String imei) =>
+      getJson(
+        token,
+        '/api/tracking/devices/${Uri.encodeComponent(imei)}/immobilize/history',
+      );
+
+  // ─── Account ───────────────────────────────────────────────────────────
+
+  /// `POST /api/auth/change-password` → `{ data: { accessToken, refreshToken } }`.
+  Future<Map<String, dynamic>> changePassword(
+    String token, {
+    required String oldPassword,
+    required String newPassword,
+  }) => _send(
+    () => _dio.post<Map<String, dynamic>>(
+      '/api/auth/change-password',
+      data: {'old_password': oldPassword, 'new_password': newPassword},
+      options: _auth(token),
+    ),
+  );
+
+  /// `POST /api/users/devices` — register an FCM token for push alerts.
+  Future<Map<String, dynamic>> registerPushToken(
+    String token, {
+    required String fcmToken,
+    required String platform,
+  }) => _send(
+    () => _dio.post<Map<String, dynamic>>(
+      '/api/users/devices',
+      data: {'fcm_token': fcmToken, 'platform': platform},
+      options: _auth(token),
+    ),
+  );
+
+  /// `DELETE /api/users/devices` — stop pushes to this phone (on logout).
+  Future<Map<String, dynamic>> unregisterPushToken(
+    String token, {
+    required String fcmToken,
+  }) => _send(
+    () => _dio.delete<Map<String, dynamic>>(
+      '/api/users/devices',
+      data: {'fcm_token': fcmToken},
       options: _auth(token),
     ),
   );

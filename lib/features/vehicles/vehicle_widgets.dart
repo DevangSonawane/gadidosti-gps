@@ -41,7 +41,11 @@ List<Port> portsOf(TrackedVehicle v, {List<String>? names}) {
     'Power' => Port(
       'Power',
       Icons.battery_charging_full,
-      v.position != null && online ? AppPalette.portOn : _grey,
+      switch (v.externalPower) {
+        true => AppPalette.portOn,
+        false => AppPalette.portOff,
+        null => v.position != null && online ? AppPalette.portOn : _grey,
+      },
     ),
     'GPS' => Port(
       'GPS',

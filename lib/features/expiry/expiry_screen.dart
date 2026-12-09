@@ -182,7 +182,7 @@ class _Card extends StatelessWidget {
                         SizedBox(
                           width: 110,
                           child: Text(
-                            dmy(row.expires),
+                            row.expires == null ? '--' : dmy(row.expires!),
                             style: TextStyle(fontSize: 12.5, color: p.text),
                           ),
                         ),

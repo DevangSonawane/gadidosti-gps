@@ -5,8 +5,6 @@ import '../../core/theme/palette.dart';
 import '../../core/widgets/date_range_picker.dart';
 import '../../core/widgets/shell_widgets.dart';
 import '../../data/reports/reports.dart';
-import '../../data/tracking/fleet_source.dart';
-import '../../data/tracking/tracked_vehicle.dart';
 
 /// Alerts for one day (optionally one vehicle): date in the bar, calendar
 /// action, search, list or "No Data".
@@ -26,20 +24,10 @@ class _AlertsScreenState extends State<AlertsScreen> {
   final _q = TextEditingController();
 
   Future<List<AlertItem>> _load() async {
+    // The backend records alarms (incl. SOS) from the feed itself.
     final list = await reports.alerts(_day);
-    // Live alarms from the position feed count too.
-    final live = [
-      for (final v in fleetSource.vehicles)
-        if (v.alarm != null && DateUtils.isSameDay(_day, DateTime.now()))
-          AlertItem(
-            vehicle: v.title,
-            type: v.alarm!,
-            at: v.lastActivity ?? DateTime.now(),
-            location: placeLabel(v, v.position, null),
-          ),
-    ];
     return [
-      for (final a in [...live, ...list])
+      for (final a in list)
         if (widget.vehicle == null || a.vehicle == widget.vehicle) a,
     ];
   }
