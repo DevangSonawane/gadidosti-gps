@@ -24,7 +24,8 @@ void main() {
     expect(v.fuelPct, isNull);
     expect(v.driverName, 'Samsher Singh');
     expect(v.driverPhone, '+919876543210');
-    expect(v.externalPower, false);
+    // Roadcast sends 0 V from units that don't measure supply voltage.
+    expect(v.externalPower, isNull);
     expect(placeLabel(v, v.position, null), 'Tilak Nagar, Mumbai');
     expect(driverOf(v), 'Samsher Singh');
   });
@@ -129,6 +130,35 @@ void main() {
     expect(a.location, '28.81000, 76.72000');
     expect(alertLabel('power_cut', null), 'Power Cut');
     expect(alertLabel('sos', '1'), 'SOS (1)');
+    expect(a.kind, 'overspeed');
+  });
+
+  test('vendor-only alert types get readable labels', () {
+    expect(alertLabel('geofence_in', null), 'Geofence Entered');
+    expect(alertLabel('geofence_out', null), 'Geofence Exited');
+    expect(alertLabel('harsh_braking', null), 'Harsh Braking');
+    expect(alertLabel('power_restored', null), 'Power Restored');
+    expect(alertLabel('tamper', null), 'Device Tampered');
+    expect(alertItem(J({'type': 'CRASH'})).kind, 'crash');
+  });
+
+  test('immobilize reply and state', () {
+    final r = immobilizeResult({
+      'success': true,
+      'message': 'Immobilize command sent to the device.',
+      'data': {'command_id': 'c1', 'status': 'sent'},
+    });
+    expect(r.status, 'sent');
+    expect(r.message, 'Immobilize command sent to the device.');
+    expect(immobilizeResult({}).status, 'sent');
+
+    ImmobilizeCommand cmd(bool on, String status) =>
+        ImmobilizeCommand(on: on, status: status, at: null);
+    expect(immobilizedNow(false, null), false);
+    expect(immobilizedNow(false, cmd(true, 'confirmed')), true);
+    expect(immobilizedNow(true, cmd(false, 'confirmed')), false);
+    expect(immobilizedNow(false, cmd(true, 'sent')), false);
+    expect(cmd(true, 'sent').isPending, true);
   });
 
   test('expiry status from the backend or from the date', () {
@@ -203,5 +233,102 @@ void main() {
     expect(d.points.last.km, closeTo(1.11, 0.02));
     expect(d.stops.single.$2, const Duration(minutes: 10));
     expect((d.trips, d.km, d.alerts), (1, 1.11, 0));
+  });
+
+  test('nested backend locations read as addresses', () {
+    final a = alertItem(
+      J({
+        'imei': '9',
+        'type': 'vibration',
+        'time': '2026-12-09T19:32:00.223Z',
+        'location': {
+          'address': 'Near 28.80, 76.76',
+          'lat': 28.79,
+          'lng': 76.76,
+        },
+      }),
+    );
+    expect(a.location, 'Near 28.80, 76.76');
+    final s = stop(
+      J({
+        'index': 1,
+        'location': {'lat': 28.7704, 'lng': 76.7764},
+        'arrival': '2026-12-08T18:52:15.000Z',
+        'departure': '2026-12-09T07:37:02.000Z',
+        'duration_sec': 45887,
+      }),
+      1,
+    );
+    expect(s.location, '28.77040, 76.77640');
+  });
+
+  test('today counters from history and travel day', () {
+    final t = vehicleToday(
+      {
+        'data': {
+          'points': [
+            {
+              'lat': 28.0,
+              'lng': 76.0,
+              'time': '2026-12-10T04:00:00Z',
+              'speed': 0,
+              'ignition': false,
+            },
+            {
+              'lat': 28.0,
+              'lng': 76.0,
+              'time': '2026-12-10T05:00:00Z',
+              'speed': 0,
+              'ignition': false,
+            },
+            {
+              'lat': 28.0,
+              'lng': 76.0,
+              'time': '2026-12-10T05:10:00Z',
+              'speed': 30,
+              'ignition': true,
+            },
+            {
+              'lat': 28.1,
+              'lng': 76.0,
+              'time': '2026-12-10T05:20:00Z',
+              'speed': 40,
+              'ignition': true,
+            },
+          ],
+          'stops': [
+            {
+              'lat': 28.0,
+              'lng': 76.0,
+              'arrival': '2026-12-10T04:00:00Z',
+              'duration_sec': 3900,
+            },
+          ],
+        },
+      },
+      {
+        'data': {
+          'days': [
+            {
+              'date': '2026-12-10',
+              'km': 11.1,
+              'running_sec': 600,
+              'idle_sec': 60,
+              'stop_sec': 3900,
+            },
+          ],
+        },
+      },
+      now: DateTime.parse('2026-12-10T05:20:00Z'),
+    );
+    expect(
+      t.statusSince!.isAtSameMomentAs(DateTime.parse('2026-12-10T05:10:00Z')),
+      isTrue,
+    );
+    expect(t.atStop, false);
+    expect(t.sinceStopFor, const Duration(minutes: 15));
+    expect(t.sinceStopKm, closeTo(11.1, 0.2));
+    expect(t.running, const Duration(seconds: 600));
+    expect(t.parked, const Duration(seconds: 3960));
   });
 }

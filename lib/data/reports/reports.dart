@@ -81,7 +81,11 @@ class TripRow {
   final String id;
   final int trips;
   final double km;
-  final Duration running, idle, stop;
+  final Duration running, idle;
+
+  /// Null when the backend doesn't report it (its trip summary has no
+  /// stop time), so the card shows "--" rather than a made-up 00:00:00.
+  final Duration? stop;
   final int avgSpeed, maxSpeed, overSpeed, alerts;
   final String driver;
 }
@@ -211,16 +215,25 @@ class PortEvent {
 
 class AlertItem {
   const AlertItem({
+    this.id,
     required this.vehicle,
     required this.type,
     required this.at,
     required this.location,
+    this.kind = '',
   });
 
+  /// Device IMEI, when the backend sends it.
+  final String? id;
   final String vehicle;
+
+  /// Readable label, e.g. "Harsh Braking".
   final String type;
   final DateTime at;
   final String location;
+
+  /// Raw backend type, e.g. `harsh_braking`; drives the icon and colour.
+  final String kind;
 }
 
 class Announcement {
@@ -320,12 +333,47 @@ abstract class ReportSource {
   /// Throws [ApiException] (e.g. wrong old password) or [UnsupportedError].
   Future<void> changePassword(String oldPassword, String newPassword);
 
-  /// Ask the backend to cut ([on]) or restore the engine. Throws
-  /// [ApiException]; the backend answers 501 until the vendor relay exists.
-  Future<void> immobilize(String id, {required bool on});
+  /// Ask the backend to cut ([on]) or restore the engine through the GPS
+  /// vendor. Throws [ApiException]: 501 while the vendor command is switched
+  /// off server-side (the engine is then untouched), 403 for non-admin/staff.
+  Future<ImmobilizeResult> immobilize(String id, {required bool on});
 
   /// Every past immobilize attempt for [id], newest first.
   Future<List<ImmobilizeCommand>> immobilizeHistory(String id);
+
+  /// Today's counters for the detail sheet, from the position history and
+  /// today's travel row; null when there is nothing to work from (demo).
+  Future<VehicleToday?> today(String id);
+}
+
+/// What the detail sheet shows beyond the live fix: since when the vehicle
+/// is in its current state, its last stop, and today's totals.
+class VehicleToday {
+  const VehicleToday({
+    this.statusSince,
+    this.atStop = false,
+    this.atStopFor,
+    this.sinceStopKm,
+    this.sinceStopFor,
+    this.running,
+    this.parked,
+    this.km,
+  });
+
+  /// Start of the current moving / idle / stopped run.
+  final DateTime? statusSince;
+
+  /// Parked at a stop right now (the latest stop hasn't ended).
+  final bool atStop;
+  final Duration? atStopFor;
+
+  /// Driven since the last stop ended (0 while at a stop).
+  final double? sinceStopKm;
+  final Duration? sinceStopFor;
+
+  /// Since 00:00 IST.
+  final Duration? running, parked;
+  final double? km;
 }
 
 class ImmobilizeCommand {
@@ -342,7 +390,25 @@ class ImmobilizeCommand {
   final String status;
   final DateTime? at;
   final String? note;
+
+  /// Sent to the vendor but not yet confirmed by the device.
+  bool get isPending => status == 'pending' || status == 'sent';
+  bool get isConfirmed => status == 'confirmed';
 }
+
+/// What the backend said about a command it accepted.
+class ImmobilizeResult {
+  const ImmobilizeResult({required this.status, this.message});
+
+  /// `sent` (vendor accepted, device not confirmed yet) or `confirmed`.
+  final String status;
+  final String? message;
+}
+
+/// The vehicle's immobilize state given its latest command: a confirmed
+/// command wins over the (possibly older) device-list flag.
+bool immobilizedNow(bool listFlag, ImmobilizeCommand? latest) =>
+    latest != null && latest.isConfirmed ? latest.on : listFlag;
 
 ReportSource get reports => fleetSource.isDemo ? _demo : const _LiveReports();
 
@@ -528,8 +594,31 @@ class _LiveReports implements ReportSource {
   Future<void> changePassword(String o, String n) => auth.changePassword(o, n);
 
   @override
-  Future<void> immobilize(String id, {required bool on}) async {
-    await auth.authorized((t) => api.immobilize(t, id, on: on));
+  Future<ImmobilizeResult> immobilize(String id, {required bool on}) async {
+    final res = await auth.authorized((t) => api.immobilize(t, id, on: on));
+    return immobilizeResult(res);
+  }
+
+  @override
+  Future<VehicleToday?> today(String id) async {
+    final now = DateTime.now();
+    final midnight = DateTime(now.year, now.month, now.day);
+    final results = await Future.wait([
+      auth.authorized(
+        (t) => api.history(
+          t,
+          id,
+          from: isoParam(now.subtract(const Duration(hours: 48))),
+          to: isoParam(now),
+          intervalSec: 60,
+        ),
+      ),
+      _get('/api/tracking/reports/travel/${_enc(id)}/days', {
+        'from': isoParam(midnight),
+        'to': isoParam(now),
+      }),
+    ]);
+    return vehicleToday(results[0], results[1], now: now);
   }
 
   @override
@@ -541,9 +630,9 @@ class _LiveReports implements ReportSource {
       for (final j in listOf(res, ['history', 'commands', 'items', 'rows']))
         ImmobilizeCommand(
           on: (j.str(['action']) ?? 'on') == 'on',
-          status: j.str(['status']) ?? 'failed',
+          status: (j.str(['status']) ?? 'failed').toLowerCase(),
           at: j.time(['sent_at', 'created_at', 'requested_at', 'at']),
-          note: j.str(['note', 'message']),
+          note: j.str(['note', 'message', 'error']),
         ),
     ];
     list.sort((a, b) => (b.at ?? DateTime(0)).compareTo(a.at ?? DateTime(0)));
@@ -552,6 +641,90 @@ class _LiveReports implements ReportSource {
 }
 
 // ─── Response mapping (lenient: snake_case or camelCase) ─────────────────
+
+/// Builds [VehicleToday] from `/devices/{imei}/history` (a window reaching
+/// back past today, so a vehicle parked since yesterday gets the right
+/// "since") and today's `/reports/travel/{imei}/days` row.
+@visibleForTesting
+VehicleToday vehicleToday(
+  Map<String, dynamic> history,
+  Map<String, dynamic>? travelDays, {
+  DateTime? now,
+}) {
+  final at = now ?? DateTime.now();
+  final d = objOf(history);
+  final pts = [
+    for (final p in d.list(['points', 'positions']))
+      if (p.time(['time', 'recorded_at', 'at']) != null &&
+          p.dbl(['lat', 'latitude']) != null &&
+          p.dbl(['lng', 'longitude']) != null)
+        p,
+  ];
+  DateTime tOf(J p) => p.time(['time', 'recorded_at', 'at'])!;
+  LatLng posOf(J p) =>
+      LatLng(p.dbl(['lat', 'latitude'])!, p.dbl(['lng', 'longitude'])!);
+  String state(J p) {
+    if ((p.dbl(['speed']) ?? 0) >= 3) return 'move';
+    return p.boolean(['ignition']) == true ? 'idle' : 'stop';
+  }
+
+  // Since when: walk back while the state matches the latest point's.
+  DateTime? since;
+  if (pts.isNotEmpty) {
+    final cur = state(pts.last);
+    var i = pts.length - 1;
+    while (i > 0 && state(pts[i - 1]) == cur) {
+      i--;
+    }
+    since = tOf(pts[i]);
+  }
+
+  // Last stop (the backend's own, ≥ 2 min) and what happened after it.
+  DateTime? stopFrom, stopTo;
+  for (final s in d.list(['stops'])) {
+    final a = s.time(['arrival', 'start', 'from']);
+    if (a == null) continue;
+    var b = s.time(['departure', 'end', 'to']);
+    b ??= a.add(s.secs(['duration']));
+    if (stopFrom == null || a.isAfter(stopFrom)) {
+      stopFrom = a;
+      stopTo = b;
+    }
+  }
+  final last = pts.isEmpty ? null : tOf(pts.last);
+  final atStop =
+      stopTo != null &&
+      last != null &&
+      !stopTo.isBefore(last.subtract(const Duration(minutes: 1)));
+  double? km;
+  if (stopTo != null && !atStop) {
+    const dist = Distance();
+    km = 0;
+    LatLng? prev;
+    for (final p in pts) {
+      if (tOf(p).isBefore(stopTo)) continue;
+      final pos = posOf(p);
+      if (prev != null) km = km! + dist.as(LengthUnit.Meter, prev, pos) / 1000;
+      prev = pos;
+    }
+  }
+
+  final day = travelDays == null
+      ? null
+      : (listOf(travelDays, ['days', 'rows', 'items']).lastOrNull);
+  return VehicleToday(
+    statusSince: since,
+    atStop: atStop,
+    atStopFor: atStop ? at.difference(stopFrom!) : Duration.zero,
+    sinceStopKm: atStop ? 0 : km,
+    sinceStopFor: atStop || stopTo == null
+        ? Duration.zero
+        : at.difference(stopTo),
+    running: day?.secs(['running']),
+    parked: day == null ? null : day.secs(['stop']) + day.secs(['idle']),
+    km: day?.dbl(['km']),
+  );
+}
 
 /// `from`/`to` query value: ISO-8601 (UTC, so the offset is explicit).
 String isoParam(DateTime t) => t.toUtc().toIso8601String();
@@ -591,6 +764,16 @@ String _place(
   List<String> lat,
   List<String> lng,
 ) {
+  // The backend nests places: `location: { address, lat, lng }`.
+  for (final k in addressKeys) {
+    final v = j.any([k]);
+    if (v is Map) {
+      return _place(J(v), const ['address'], const ['lat', 'latitude'], const [
+        'lng',
+        'longitude',
+      ]);
+    }
+  }
   final a = j.str(addressKeys);
   if (a != null) return a;
   final la = j.dbl(lat), lo = j.dbl(lng);
@@ -658,7 +841,17 @@ TripRow tripRow(J j) {
     km: j.dbl(['km', 'distance_km', 'total_km']) ?? 0,
     running: j.secs(['running', 'running_time']),
     idle: j.secs(['idle', 'idle_time']),
-    stop: j.secs(['stop', 'stop_time']),
+    stop:
+        j.any(const [
+              'stop_sec',
+              'stop_secs',
+              'stop_seconds',
+              'stop',
+              'stop_time',
+            ]) ==
+            null
+        ? null
+        : j.secs(['stop', 'stop_time']),
     avgSpeed: j.integer(['avg_speed', 'average_speed']) ?? 0,
     maxSpeed: j.integer(['max_speed']) ?? 0,
     overSpeed: j.integer(['overspeed', 'over_speed', 'overspeed_count']) ?? 0,
@@ -839,14 +1032,24 @@ PortEvent portEvent(J j) {
   );
 }
 
+/// Labels that read better than the type's own words.
+const _alertNames = {
+  'sos': 'SOS',
+  'geofence_in': 'Geofence Entered',
+  'geofence_out': 'Geofence Exited',
+  'power_off': 'Power Off',
+  'power_restored': 'Power Restored',
+  'ignition_on': 'Ignition On',
+  'ignition_off': 'Ignition Off',
+  'door': 'Door Opened',
+  'fatigue': 'Driver Fatigue',
+  'tamper': 'Device Tampered',
+};
+
 /// `power_cut` → "Power Cut"; overspeed carries its speed.
 @visibleForTesting
 String alertLabel(String type, String? value) {
-  final words = type
-      .split(RegExp(r'[_\s]+'))
-      .where((w) => w.isNotEmpty)
-      .map((w) => w == 'sos' ? 'SOS' : w[0].toUpperCase() + w.substring(1))
-      .join(' ');
+  final words = _alertNames[type] ?? _titleWords(type);
   if (value == null) return words;
   return switch (type) {
     'overspeed' => '$words (${double.tryParse(value)?.round() ?? value} km/h)',
@@ -856,10 +1059,30 @@ String alertLabel(String type, String? value) {
   };
 }
 
+String _titleWords(String type) => type
+    .split(RegExp(r'[_\s]+'))
+    .where((w) => w.isNotEmpty)
+    .map((w) => w == 'sos' ? 'SOS' : w[0].toUpperCase() + w.substring(1))
+    .join(' ');
+
+/// Lenient read of the immobilize POST reply
+/// (`{ message, data: { status, command_id, ... } }`).
+@visibleForTesting
+ImmobilizeResult immobilizeResult(Map<String, dynamic> res) {
+  final j = J(res);
+  final data = j.obj(['data']);
+  return ImmobilizeResult(
+    status: (data.str(['status']) ?? j.str(['status']) ?? 'sent').toLowerCase(),
+    message: j.str(['message']),
+  );
+}
+
 @visibleForTesting
 AlertItem alertItem(J j) {
-  final type = j.str(['type']) ?? 'alert';
+  final type = (j.str(['type']) ?? 'alert').toLowerCase();
   return AlertItem(
+    kind: type,
+    id: _imeiOf(j),
     vehicle: vehicleLabel(j),
     type: j.str(['label']) ?? alertLabel(type, j.str(['value'])),
     at: j.time(['occurred_at', 'time', 'at', 'created_at']) ?? DateTime.now(),
@@ -1207,7 +1430,9 @@ class _DemoReports implements ReportSource {
   Future<List<AlertItem>> alerts(DateTime day) => _wait([
     for (final v in _vs.where((v) => v.alarm != null || v.id.hashCode % 7 == 0))
       AlertItem(
+        id: v.id,
         vehicle: v.title,
+        kind: v.alarm == null ? 'overspeed' : 'sos',
         type: v.alarm ?? 'Overspeed',
         at: day.add(Duration(minutes: v.id.hashCode % 1200)),
         location: _area(v, _rng('al${v.id}')),
@@ -1281,7 +1506,7 @@ class _DemoReports implements ReportSource {
   }
 
   @override
-  Future<void> immobilize(String id, {required bool on}) async {
+  Future<ImmobilizeResult> immobilize(String id, {required bool on}) async {
     await Future<void>.delayed(const Duration(milliseconds: 600));
     throw UnsupportedError('Demo account — no command was sent.');
   }
@@ -1289,6 +1514,9 @@ class _DemoReports implements ReportSource {
   @override
   Future<List<ImmobilizeCommand>> immobilizeHistory(String id) =>
       _wait(const []);
+
+  @override
+  Future<VehicleToday?> today(String id) async => null;
 }
 
 // ─── Formatting ──────────────────────────────────────────────────────────
@@ -1348,6 +1576,18 @@ double? todayKmOf(TrackedVehicle v) => v.todayKm ?? v.demo?.todayKm.toDouble();
 /// Odometer for [v], else null.
 int? odometerOf(TrackedVehicle v) =>
     v.odometerKm?.round() ?? v.demo?.odometerKm;
+
+/// "34,123.13 km" for [v]'s odometer, else null.
+String? odometerText(TrackedVehicle v) {
+  final km = v.odometerKm ?? v.demo?.odometerKm.toDouble();
+  if (km == null) return null;
+  final parts = km.toStringAsFixed(2).split('.');
+  final whole = parts[0].replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (_) => ',',
+  );
+  return '$whole.${parts[1]}';
+}
 
 /// Fuel % for [v], else null.
 int? fuelOf(TrackedVehicle v) => v.fuelPct?.round() ?? v.demo?.fuelPct;

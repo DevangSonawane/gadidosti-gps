@@ -258,7 +258,7 @@ class VehicleStatusCard extends StatelessWidget {
                       const SizedBox(height: 7),
                       PortStrip(
                         vehicle: v,
-                        voltage: v.demo == null ? null : 12.7,
+                        voltage: v.demo == null ? v.externalVoltage : 12.7,
                       ),
                     ],
                   ),

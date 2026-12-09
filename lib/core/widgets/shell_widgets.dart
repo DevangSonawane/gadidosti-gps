@@ -380,11 +380,13 @@ class ChoiceDialog extends StatelessWidget {
     required this.title,
     required this.children,
     this.header,
+    this.applyLabel = 'Apply',
   });
 
   final String title;
   final List<Widget> children;
   final Widget? header;
+  final String applyLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -420,6 +422,7 @@ class ChoiceDialog extends StatelessWidget {
                 DialogButtons(
                   onCancel: () => Navigator.pop(context, false),
                   onApply: () => Navigator.pop(context, true),
+                  applyLabel: applyLabel,
                 ),
               ],
             ),

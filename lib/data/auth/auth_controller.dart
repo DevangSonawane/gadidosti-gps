@@ -162,7 +162,18 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Runs while the session is still valid, e.g. to remove this phone's
+  /// push token from the account.
+  Future<void> Function()? beforeLogout;
+
   Future<void> logout() async {
+    if (_tokens != null && !_demo) {
+      try {
+        await beforeLogout?.call();
+      } catch (_) {
+        // Never block signing out.
+      }
+    }
     final refresh = _tokens?.refresh;
     _tokens = null;
     _user = null;

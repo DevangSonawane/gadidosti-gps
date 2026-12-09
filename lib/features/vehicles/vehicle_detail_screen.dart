@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +23,7 @@ import '../alerts/alerts_screen.dart';
 import 'immobilize_screen.dart';
 import 'playback_screen.dart';
 import 'vehicle_widgets.dart';
+import '../../data/reports/today_alerts.dart';
 
 const _cOdo = Color(0xFFBF59EE);
 const _cSpeed = Color(0xFFEF6190);
@@ -67,6 +70,20 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   late TrackedVehicle _last = fleetSource.byId(widget.id)!;
 
   FleetSource get _src => fleetSource;
+
+  /// Today's counters from the history (live devices only).
+  VehicleToday? _today;
+  Timer? _todayTimer;
+
+  Future<void> _loadToday() async {
+    try {
+      final t = await reports.today(widget.id);
+      if (mounted) setState(() => _today = t);
+    } catch (_) {
+      // Keep the last figures; the sheet shows "--" until one load works.
+    }
+  }
+
   TrackedVehicle get _v => _last = _src.byId(widget.id) ?? _last;
 
   @override
@@ -94,7 +111,15 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     prefs.addListener(_onPrefs);
     markerIcons.addListener(_onPrefs);
     _src.addListener(_onPrefs);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+    todayAlerts.addListener(_onPrefs);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refresh();
+      _loadToday();
+    });
+    _todayTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _loadToday(),
+    );
   }
 
   @override
@@ -102,6 +127,8 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     prefs.removeListener(_onPrefs);
     markerIcons.removeListener(_onPrefs);
     _src.removeListener(_onPrefs);
+    todayAlerts.removeListener(_onPrefs);
+    _todayTimer?.cancel();
     _ticker.dispose();
     _frame.dispose();
     super.dispose();
@@ -348,7 +375,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         },
       ),
       bottomNavigationBar: _BottomBar(
-        alertCount: v.alarm == null ? 0 : 1,
+        alertCount: todayAlerts.countFor(v.id),
         onPlayback: () => _push(PlaybackScreen(vehicle: v)),
         onAlert: () => _push(AlertsScreen(vehicle: v.title)),
         onShare: () => _share(v, pos),
@@ -386,17 +413,17 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       FleetFilter.inactive => 'Inactive Since',
       _ => 'No Data Since',
     };
-    // When the current state began. The live feed doesn't send it yet
-    // (`statusSince`, Phase 1 of the API spec), so live devices show "--";
-    // the last GPS fix is not the same thing.
+    // When the current state began: demo figure, or worked out from the
+    // live position history (the feed itself has no `statusSince`).
+    final today = _today;
     final sinceAt = demo == null
-        ? null
+        ? today?.statusSince
         : DateTime.now().subtract(Duration(minutes: demo.statusMinutes));
     final phone = v.driverPhone ?? v.simPhone ?? demo?.phone;
     String two(int n) => n.toString().padLeft(2, '0');
     String hhmm(Duration d) => '${two(d.inHours)}:${two(d.inMinutes % 60)}';
-    final todayKm = todayKmOf(v);
-    final odo = odometerOf(v);
+    final todayKm = todayKmOf(v) ?? today?.km;
+    final odo = odometerText(v);
     // Demo-only derived figures: today's running time at ~35 km/h, the rest
     // of the day parked. Live devices only get the backend's real today-km.
     final now = DateTime.now();
@@ -518,7 +545,11 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      demo == null ? '-- Voltage' : '12.7 Voltage',
+                      demo != null
+                          ? '12.7 Voltage'
+                          : v.externalVoltage == null
+                          ? '-- Voltage'
+                          : '${v.externalVoltage!.toStringAsFixed(1)} Voltage',
                       style: const TextStyle(fontSize: 10.5, color: _cFuel),
                     ),
                   ],
@@ -530,7 +561,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       ),
       _GridRow(
         cells: [
-          _Cell(odo == null ? '--' : '$odo.00', 'Odometer', _cOdo),
+          _Cell(odo ?? '--', 'Odometer', _cOdo),
           _Cell('${f.speed} km/h', 'Speed', _cSpeed),
           _Cell(fuelOf(v) == null ? '--' : '${fuelOf(v)}', 'Fuel', _cFuel),
         ],
@@ -540,9 +571,11 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         middle: 'Distance',
         cells: [
           _Cell(
-            todayKm == null || demo == null
+            demo != null
+                ? (todayKm == null ? '--' : '${(todayKm * 0.27).round()} km')
+                : today?.sinceStopKm == null
                 ? '--'
-                : '${(todayKm * 0.27).round()} km',
+                : '${today!.sinceStopKm!.toStringAsFixed(1)} km',
             'From Last Stop',
             _cDist,
           ),
@@ -558,14 +591,20 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         middle: 'Parking',
         cells: [
           _Cell(
-            sinceLast == null
+            demo == null
+                ? (today?.atStopFor == null ? '--' : hhmm(today!.atStopFor!))
+                : sinceLast == null
                 ? '--'
                 : (bucket == FleetFilter.running ? '00:00' : hhmm(sinceLast)),
             'At Last Stop',
             _cPark,
           ),
           _Cell(
-            parkToday == null || parkToday.isNegative ? '--' : hhmm(parkToday),
+            demo == null
+                ? (today?.parked == null ? '--' : hhmm(today!.parked!))
+                : parkToday == null || parkToday.isNegative
+                ? '--'
+                : hhmm(parkToday),
             'Total',
             _cPark,
           ),
@@ -576,13 +615,25 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         middle: 'Duration',
         cells: [
           _Cell(
-            sinceLast == null
+            demo == null
+                ? (today?.sinceStopFor == null
+                      ? '--'
+                      : hhmm(today!.sinceStopFor!))
+                : sinceLast == null
                 ? '--'
                 : (bucket == FleetFilter.running ? hhmm(sinceLast) : '00:00'),
             'From Last Stop',
             _cDur,
           ),
-          _Cell(runToday == null ? '--' : hhmm(runToday), 'Total', _cDur),
+          _Cell(
+            demo == null
+                ? (today?.running == null ? '--' : hhmm(today!.running!))
+                : runToday == null
+                ? '--'
+                : hhmm(runToday),
+            'Total',
+            _cDur,
+          ),
         ],
       ),
       _LinkedTruckRow(vehicle: v),

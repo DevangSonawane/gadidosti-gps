@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "420579105285",
+    "project_id": "gadidosti-68f19",
+    "storage_bucket": "gadidosti-68f19.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:420579105285:android:f0a25e43bd4234784c9a6c",
+        "android_client_info": {
+          "package_name": "com.gadidost.gps"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCyYepaMwZLax5eJGeygMVhT76bJUsnpRY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:420579105285:android:e78e8c5287245ce74c9a6c",
+        "android_client_info": {
+          "package_name": "com.gadidost.partner"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCyYepaMwZLax5eJGeygMVhT76bJUsnpRY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:420579105285:android:f1d1a711513e448a4c9a6c",
+        "android_client_info": {
+          "package_name": "com.gadidost.play"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCyYepaMwZLax5eJGeygMVhT76bJUsnpRY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

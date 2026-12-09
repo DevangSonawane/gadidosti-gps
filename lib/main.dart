@@ -4,6 +4,7 @@ import 'package:google_maps_flutter_android/google_maps_flutter_android.dart';
 import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart';
 
 import 'core/prefs.dart';
+import 'core/push.dart';
 import 'data/parking.dart';
 import 'core/theme/app_theme.dart';
 import 'data/auth/auth_controller.dart';
@@ -23,6 +24,8 @@ Future<void> main() async {
   await Future.wait([auth.restore(), prefs.load(), parking.load()]);
   parking.messenger = _messenger;
   runApp(const GadidostGpsApp());
+  // After the first frame so a slow Firebase start never delays the UI.
+  await push.init();
 }
 
 final _messenger = GlobalKey<ScaffoldMessengerState>();

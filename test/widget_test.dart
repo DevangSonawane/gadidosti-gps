@@ -46,6 +46,20 @@ void main() {
               'truckRegistration': null,
             },
             {
+              'name': 'VOLT-UNIT',
+              'deviceImei': '3',
+              'latitude': 19.0,
+              'longitude': 72.8,
+              'external_power': '12.8',
+              'soc': '12.8',
+              'fuelPct': 13,
+              'batteryLevel': 240,
+              'totalDistance': 34123129.23,
+              'odometer': 34123,
+              'daily_distance': 13791.3,
+              'vehicle_status': 'Dormant',
+            },
+            {
               'name': 'IDLE-UNIT',
               'deviceImei': '2',
               'latitude': 19.0,
@@ -58,7 +72,7 @@ void main() {
         },
       });
 
-      expect(list, hasLength(3));
+      expect(list, hasLength(4));
       final a = list[0];
       expect(a.title, 'MH12 AB 1234');
       expect(a.registration, 'MH12AB1234');
@@ -73,7 +87,15 @@ void main() {
       expect(b.isLinked, isFalse);
       expect(b.title, 'OLD-UNIT');
 
-      expect(list[2].status, VehicleStatus.idle);
+      expect(list[3].status, VehicleStatus.idle);
+      final volt = list[2];
+      expect(volt.externalVoltage, 12.8);
+      expect(volt.externalPower, true);
+      expect(volt.fuelPct, isNull);
+      expect(volt.batteryLevel, isNull);
+      expect(volt.odometerKm, closeTo(34123.13, 0.01));
+      expect(volt.todayKm, closeTo(13.79, 0.01));
+      expect(volt.vendorStatus, 'Dormant');
     });
 
     test('formats registrations for display', () {

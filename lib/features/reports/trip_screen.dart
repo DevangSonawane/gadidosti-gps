@@ -52,7 +52,7 @@ class TripScreen extends StatelessWidget {
                   color: AppPalette.idle,
                 ),
                 StatBox(
-                  value: hms(r.stop),
+                  value: r.stop == null ? '--' : hms(r.stop!),
                   label: 'Stop',
                   color: AppPalette.stop,
                 ),

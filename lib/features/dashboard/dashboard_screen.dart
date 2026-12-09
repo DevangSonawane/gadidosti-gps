@@ -8,6 +8,8 @@ import '../../core/theme/palette.dart';
 import '../../core/widgets/shell_widgets.dart';
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
+import '../../data/reports/today_alerts.dart';
+import '../alerts/alerts_screen.dart';
 
 /// Dashboard: five-segment status ring around the total, and the alerts
 /// gauge at the bottom. Tapping a segment opens Vehicle Status filtered.
@@ -52,13 +54,18 @@ class DashboardScreen extends StatelessWidget {
                           onTap: onOpen,
                         ),
                         SizedBox(height: tall ? 76 : 30),
-                        AlertsGauge(
-                          count: FleetFilter.alerts.count(list),
-                          onTap: () {
-                            if (FleetFilter.alerts.count(list) > 0) {
-                              onOpen(FleetFilter.alerts);
-                            }
-                          },
+                        // Today's real alerts, not just vehicles whose live
+                        // feed carries an alarm flag.
+                        ListenableBuilder(
+                          listenable: todayAlerts,
+                          builder: (context, _) => AlertsGauge(
+                            count: todayAlerts.count,
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const AlertsScreen(),
+                              ),
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 8),
                       ],
@@ -385,7 +392,8 @@ class _RingPainter extends CustomPainter {
 class AlertsGauge extends StatelessWidget {
   const AlertsGauge({super.key, required this.count, required this.onTap});
 
-  final int count;
+  /// Null while loading (shows "--").
+  final int? count;
   final VoidCallback onTap;
 
   @override
@@ -409,7 +417,7 @@ class AlertsGauge extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '$count',
+                  count == null ? '--' : '$count',
                   style: TextStyle(
                     fontSize: 32,
                     height: 1,

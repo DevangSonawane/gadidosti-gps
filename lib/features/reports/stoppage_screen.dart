@@ -176,11 +176,12 @@ class _StopCard extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 14, 14),
             child: SplitTable(
-              leftLabelWidth: 82,
+              // Narrow labels so "dd-mm-yyyy" fits on one line on phones.
+              leftLabelWidth: 66,
               rightLabelWidth: 70,
               left: [
-                ('Arrival Time', stamp(s.arrival), null),
-                ('Departure Time', stamp(s.departure), null),
+                ('Arrival', stamp(s.arrival), null),
+                ('Departure', stamp(s.departure), null),
               ],
               right: [
                 ('Alert', '${s.alerts}', null),

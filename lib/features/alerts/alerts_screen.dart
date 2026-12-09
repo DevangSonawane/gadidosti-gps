@@ -108,6 +108,7 @@ class _AlertCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.pal;
+    final style = alertStyle(a.kind);
     return Material(
       color: p.surface,
       borderRadius: BorderRadius.circular(7),
@@ -116,7 +117,7 @@ class _AlertCard extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(width: 7, color: AppPalette.stopStripe),
+            Container(width: 7, color: style.color),
             Container(
               width: 70,
               color: p.surface2,
@@ -130,11 +131,7 @@ class _AlertCard extends StatelessWidget {
                       ? const Color(0xFF2E2E34)
                       : const Color(0xFFE2E5EB),
                 ),
-                child: const Icon(
-                  LucideIcons.triangle_exclamation_point,
-                  size: 22,
-                  color: AppPalette.stop,
-                ),
+                child: Icon(style.icon, size: 22, color: style.color),
               ),
             ),
             Expanded(
@@ -167,10 +164,7 @@ class _AlertCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       a.type,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        color: AppPalette.stop,
-                      ),
+                      style: TextStyle(fontSize: 13.5, color: style.color),
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -189,3 +183,32 @@ class _AlertCard extends StatelessWidget {
     );
   }
 }
+
+/// Icon and colour for a backend alert type: red for safety-critical
+/// (SOS, crash, tamper, power loss), amber for driving behaviour, blue for
+/// informational (geofence, door, parking), green for ignition on.
+({IconData icon, Color color}) alertStyle(String kind) => switch (kind) {
+  'sos' => (icon: LucideIcons.siren, color: AppPalette.stop),
+  'crash' => (icon: LucideIcons.car_front, color: AppPalette.stop),
+  'tamper' => (
+    icon: LucideIcons.shield_exclamation_point,
+    color: AppPalette.stop,
+  ),
+  'power_cut' ||
+  'power_off' => (icon: LucideIcons.plug_zap, color: AppPalette.stop),
+  'power_restored' => (icon: LucideIcons.plug, color: AppPalette.running),
+  'low_battery' => (icon: LucideIcons.battery_low, color: AppPalette.stop),
+  'overspeed' => (icon: LucideIcons.gauge, color: AppPalette.stop),
+  'harsh_braking' ||
+  'harsh_acceleration' ||
+  'harsh_cornering' => (icon: LucideIcons.activity, color: AppPalette.idle),
+  'fatigue' => (icon: LucideIcons.coffee, color: AppPalette.idle),
+  'vibration' => (icon: LucideIcons.vibrate, color: AppPalette.idle),
+  'geofence_in' ||
+  'geofence_out' => (icon: LucideIcons.map_pin, color: AppPalette.inactive),
+  'door' => (icon: LucideIcons.door_open, color: AppPalette.inactive),
+  'parking' => (icon: LucideIcons.parking_meter, color: AppPalette.inactive),
+  'ignition_on' => (icon: LucideIcons.key_round, color: AppPalette.running),
+  'ignition_off' => (icon: LucideIcons.key_round, color: AppPalette.noData),
+  _ => (icon: LucideIcons.triangle_exclamation_point, color: AppPalette.stop),
+};

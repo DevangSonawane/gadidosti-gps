@@ -159,7 +159,7 @@ class _Card extends StatelessWidget {
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 0, 0),
+                padding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -179,8 +179,7 @@ class _Card extends StatelessWidget {
                       children: [
                         Icon(LucideIcons.clock_3, size: 15, color: p.text),
                         const SizedBox(width: 8),
-                        SizedBox(
-                          width: 110,
+                        Expanded(
                           child: Text(
                             row.expires == null ? '--' : dmy(row.expires!),
                             style: TextStyle(fontSize: 12.5, color: p.text),
@@ -197,6 +196,7 @@ class _Card extends StatelessWidget {
                         const SizedBox(width: 9),
                         Text(
                           row.status.label,
+                          maxLines: 1,
                           style: TextStyle(fontSize: 12.5, color: p.text),
                         ),
                       ],

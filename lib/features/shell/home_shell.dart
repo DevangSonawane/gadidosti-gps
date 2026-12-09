@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../core/prefs.dart';
+import '../../core/push.dart';
 import '../../core/theme/palette.dart';
 import '../../core/widgets/app_widgets.dart';
 import '../../core/widgets/shell_widgets.dart';
@@ -13,6 +14,7 @@ import '../../data/parking.dart';
 import '../../data/tracking/fleet_source.dart';
 import '../../core/network/api_client.dart';
 import '../../data/reports/reports.dart';
+import '../../data/reports/today_alerts.dart';
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 import '../alerts/alerts_screen.dart';
@@ -26,6 +28,7 @@ import '../reports/stoppage_screen.dart';
 import '../reports/travel_screen.dart';
 import '../reports/trip_screen.dart';
 import '../settings/settings_screen.dart';
+import '../vehicles/vehicle_detail_screen.dart';
 import '../vehicles/vehicles_screen.dart';
 
 /// Drawer entries, in the reference order.
@@ -82,14 +85,49 @@ class _HomeShellState extends State<HomeShell>
     super.initState();
     registerMenuOpener(_openMenu);
     fleetSource.addListener(_onFleet);
+    pushTarget.addListener(_onPush);
+    todayAlerts.start();
+    // A notification tapped before sign-in or while the app was closed.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onPush());
   }
 
-  void _onFleet() => parking.check(fleetSource);
+  void _onFleet() {
+    parking.check(fleetSource);
+    if (_pendingPush != null) _onPush();
+  }
+
+  /// IMEI from a tapped notification, held until the fleet has loaded it.
+  String? _pendingPush;
+
+  void _onPush() {
+    final target = pushTarget.value ?? _pendingPush;
+    if (target == null || !mounted) return;
+    pushTarget.value = null;
+    final nav = Navigator.of(context);
+    if (target.isEmpty) {
+      _pendingPush = null;
+      nav.push(MaterialPageRoute<void>(builder: (_) => const AlertsScreen()));
+      return;
+    }
+    if (fleetSource.byId(target) == null) {
+      _pendingPush = target; // Fleet not loaded yet; retry on next update.
+      return;
+    }
+    _pendingPush = null;
+    nav.popUntil((r) => r.isFirst);
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => VehicleDetailScreen(id: target, onTrack: _trackOnMap),
+      ),
+    );
+  }
 
   @override
   void dispose() {
     registerMenuOpener(null);
     fleetSource.removeListener(_onFleet);
+    pushTarget.removeListener(_onPush);
+    todayAlerts.stop();
     _menu.dispose();
     _statusFilter.dispose();
     super.dispose();

@@ -35,6 +35,10 @@ class TrackedVehicle {
     this.immobilized = false,
     this.batteryLevel,
     this.externalPower,
+    this.externalVoltage,
+    this.vendorStatus,
+    this.deviceTime,
+    this.gpsValid,
   });
 
   /// Parse one device object from the tracking API.
@@ -48,6 +52,7 @@ class TrackedVehicle {
     final reg = j['truckRegistration']?.toString().trim();
     final x = J(j);
     final driver = x.obj(['driver']);
+    final power = _power(j['external_power'] ?? j['externalPower']);
 
     final VehicleStatus status;
     if (cached || !hasPos || (raw?.toLowerCase() == 'offline')) {
@@ -80,16 +85,60 @@ class TrackedVehicle {
       position: hasPos ? LatLng(lat, lng) : null,
       status: status,
       address: x.str(['address']),
-      odometerKm: x.dbl(['odometer', 'odometerKm', 'odometer_km']),
-      todayKm: x.dbl(['todayKm', 'today_km']),
-      fuelPct: x.dbl(['fuelPct', 'fuel_pct']),
+      odometerKm: _odometer(x, j),
+      todayKm:
+          x.dbl(['todayKm', 'today_km']) ??
+          _metresToKm(_d(j['daily_distance'])),
+      fuelPct: _fuel(x, j),
       driverName: driver.str(['name']) ?? x.str(['driverName']),
       driverPhone: driver.str(['phone']) ?? x.str(['driverPhone']),
       immobilized: x.boolean(['immobilized']) ?? false,
-      batteryLevel: x.dbl(['batteryLevel', 'battery_level']),
-      externalPower: x.boolean(['external_power', 'externalPower']),
+      batteryLevel: _pct(x.dbl(['batteryLevel', 'battery_level'])),
+      externalPower: power.$1,
+      externalVoltage: power.$2,
+      vendorStatus: _s(j['vehicle_status']),
+      deviceTime: _t(j['deviceTime']),
+      gpsValid: _b(j['valid']),
     );
   }
+
+  /// Roadcast sends `external_power` as the supply voltage (`"12.8"`), with
+  /// `"0"` from units that don't measure it; older feeds send a boolean.
+  static (bool?, double?) _power(Object? v) {
+    if (v is bool) return (v, null);
+    final volts = _d(v);
+    if (volts == null) return (_b(v), null);
+    return volts > 0 ? (true, volts) : (null, null);
+  }
+
+  /// The backend's `fuelPct` comes from `fuel` or `soc`. On these trackers
+  /// `soc` repeats the supply voltage (12.8 → "13 %") and both are `0`/empty
+  /// with no fuel sensor fitted, so only a real, non-zero `fuel` counts.
+  static double? _fuel(J x, Map<String, dynamic> j) {
+    final fuel = _d(j['fuel']);
+    if (fuel != null && fuel > 0) return _pct(fuel);
+    final pct = x.dbl(['fuelPct', 'fuel_pct']);
+    if (pct == null || pct <= 0) return null;
+    final soc = _d(j['soc']), volts = _d(j['external_power']);
+    if (soc != null && volts != null && soc == volts) return null;
+    return _pct(pct);
+  }
+
+  /// Odometer in km. The backend rounds its `odometer` to whole km; the
+  /// vendor's `totalDistance` is the same reading in metres, so use it for
+  /// the decimals when the two agree (guards against a unit change).
+  static double? _odometer(J x, Map<String, dynamic> j) {
+    final km = x.dbl(['odometer', 'odometerKm', 'odometer_km']);
+    final precise = _metresToKm(_d(j['totalDistance']));
+    if (precise == null) return km;
+    if (km == null || (precise - km).abs() < 1) return precise;
+    return km;
+  }
+
+  static double? _metresToKm(double? m) => m == null ? null : m / 1000;
+
+  /// A percentage, or null when out of range (some units report 240).
+  static double? _pct(double? v) => v == null || v < 0 || v > 100 ? null : v;
 
   final String? deviceId;
   final String imei;
@@ -120,7 +169,7 @@ class TrackedVehicle {
   /// Reverse-geocoded street address (backend-cached), when known.
   final String? address;
 
-  /// Vendor `totalDistance` as the backend reports it.
+  /// Odometer in km (backend converts the vendor's metre `totalDistance`).
   final double? odometerKm;
 
   /// Distance since 00:00 IST, from the position history.
@@ -133,8 +182,24 @@ class TrackedVehicle {
 
   /// True only once a confirmed immobilize command is on the device.
   final bool immobilized;
+
+  /// Device battery %, null when unknown or out of range.
   final double? batteryLevel;
+
+  /// Vehicle supply connected; null when the unit doesn't report it.
   final bool? externalPower;
+
+  /// Vehicle supply voltage, e.g. 12.8, when the unit measures it.
+  final double? externalVoltage;
+
+  /// Roadcast's own state: `In_Motion`, `Stop` or `Dormant`.
+  final String? vendorStatus;
+
+  /// When the device generated its latest packet.
+  final DateTime? deviceTime;
+
+  /// Whether the latest fix is a valid GPS fix.
+  final bool? gpsValid;
 
   String get id => imei.isNotEmpty ? imei : (deviceId ?? deviceName);
 
@@ -182,6 +247,10 @@ class TrackedVehicle {
     immobilized: immobilized,
     batteryLevel: batteryLevel,
     externalPower: externalPower,
+    externalVoltage: externalVoltage,
+    vendorStatus: vendorStatus,
+    deviceTime: deviceTime,
+    gpsValid: gpsValid,
   );
 }
 
