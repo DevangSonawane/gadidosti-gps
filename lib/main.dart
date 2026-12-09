@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_maps_flutter_android/google_maps_flutter_android.dart';
+import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart';
 
 import 'core/prefs.dart';
 import 'data/parking.dart';
@@ -13,6 +15,11 @@ import 'features/shell/home_shell.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  // Some phones (seen on an Oppo CPH2757) never redraw Google Maps when
+  // it is shown through a texture: only the beige background appears.
+  // Hybrid composition hosts the native map view directly and avoids that.
+  final maps = GoogleMapsFlutterPlatform.instance;
+  if (maps is GoogleMapsFlutterAndroid) maps.useAndroidViewSurface = true;
   await Future.wait([auth.restore(), prefs.load(), parking.load()]);
   parking.messenger = _messenger;
   runApp(const GadidostGpsApp());
