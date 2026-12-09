@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../theme/app_colors.dart';
+import '../theme/palette.dart';
 
 /// Cropped Gadidost wordmark.
 class GdLogo extends StatelessWidget {
@@ -212,15 +213,16 @@ class _AppTextFieldState extends State<AppTextField> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.pal;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           widget.label,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: AppColors.textSecondary,
+            color: p.textSecondary,
           ),
         ),
         const SizedBox(height: 8),
@@ -232,10 +234,10 @@ class _AppTextFieldState extends State<AppTextField> {
           autofocus: widget.autofocus,
           textInputAction: widget.textInputAction,
           onFieldSubmitted: widget.onSubmitted,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w500,
-            color: AppColors.text,
+            color: p.text,
           ),
           decoration: InputDecoration(
             hintText: widget.hint,
@@ -248,17 +250,17 @@ class _AppTextFieldState extends State<AppTextField> {
                       children: [
                         Text(
                           widget.prefix!,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
-                            color: AppColors.text,
+                            color: p.text,
                           ),
                         ),
                         const SizedBox(width: 10),
                         Container(
                           width: 1,
                           height: 18,
-                          color: AppColors.lineStrong,
+                          color: p.divider,
                         ),
                       ],
                     ),
@@ -269,7 +271,7 @@ class _AppTextFieldState extends State<AppTextField> {
                     icon: Icon(
                       _hidden ? LucideIcons.eye : LucideIcons.eye_off,
                       size: 18,
-                      color: AppColors.textTertiary,
+                      color: p.textTertiary,
                     ),
                   )
                 : null,

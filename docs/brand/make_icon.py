@@ -1,4 +1,4 @@
-"""GD GPS launcher icon: the Gadidost GD mark + a blue "GPS" pill with a
+"""GD GPS launcher icon (run: make_icon.py <GD mark png> <Inter-Bold.ttf> <out dir>): the Gadidost GD mark + a blue "GPS" pill with a
 location pin, laid out like the Partner app's icon."""
 import sys
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -23,23 +23,24 @@ for y in range(src.height):
         c = BLUE if b > g else GREEN
         px[x, y] = (*c, a)
 
-# Partner layout at 512: GD x121-390 (w269), y126-287; pill x130-382, y315-385.
+# Layout at 512: GD x121-390 (w269), y118-279; pill x96-416, y296-406
+# (a larger pill than the Partner app's, so "GPS" reads at launcher size).
 k = S / 512
 gd_w = round(269 * k)
 gd_h = round(src.height * gd_w / src.width)
 gd = src.resize((gd_w, gd_h), Image.LANCZOS)
 
 img = Image.new('RGBA', (S, S), (255, 255, 255, 255))
-img.alpha_composite(gd, (round(121 * k), round(126 * k)))
+img.alpha_composite(gd, (round(121 * k), round(118 * k)))
 
 # 2. Pill.
 d = ImageDraw.Draw(img)
-x0, y0, x1, y1 = round(130 * k), round(315 * k), round(382 * k), round(385 * k)
+x0, y0, x1, y1 = round(96 * k), round(296 * k), round(416 * k), round(406 * k)
 h = y1 - y0
 d.rounded_rectangle((x0, y0, x1, y1), radius=h // 2, fill=PILL)
 
 # 3. Content: [pin]  GPS, centred together.
-font = ImageFont.truetype(FONT, round(h * 0.56))
+font = ImageFont.truetype(FONT, round(h * 0.60))
 text = 'GPS'
 tb = d.textbbox((0, 0), text, font=font)
 tw, th = tb[2] - tb[0], tb[3] - tb[1]

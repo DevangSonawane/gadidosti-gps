@@ -1,4 +1,4 @@
-package com.example.gadidostgps
+package com.gadidost.gps
 
 import io.flutter.embedding.android.FlutterActivity
 

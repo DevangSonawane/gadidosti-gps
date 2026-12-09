@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:flutter_map/flutter_map.dart';
 
 import '../../core/prefs.dart';
 import '../../core/theme/palette.dart';
 import '../../core/widgets/app_widgets.dart' show openLink;
-import '../../core/widgets/map_tiles.dart';
+import '../../core/widgets/gmap.dart';
 import '../../core/widgets/shell_widgets.dart';
 import '../../core/widgets/truck_svg.dart';
 import '../../data/fleet.dart' show fleetNow;
@@ -535,15 +534,25 @@ class ParkingPage extends StatefulWidget {
 }
 
 class _ParkingPageState extends State<ParkingPage> {
-  final _map = MapController();
   String? _sel;
   bool _searching = false;
   final _q = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    markerIcons.addListener(_onIcons);
+  }
+
+  @override
   void dispose() {
+    markerIcons.removeListener(_onIcons);
     _q.dispose();
     super.dispose();
+  }
+
+  void _onIcons() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -582,32 +591,23 @@ class _ParkingPageState extends State<ParkingPage> {
                 height: 330,
                 child: pos == null
                     ? ColoredBox(color: p.mapBg)
-                    : FlutterMap(
-                        key: ValueKey(sel!.id),
-                        mapController: _map,
-                        options: MapOptions(
-                          initialCenter: pos,
-                          initialZoom: 18,
-                          backgroundColor: p.mapBg,
-                        ),
-                        children: [
-                          ...mapLayers(context),
-                          MarkerLayer(
-                            markers: [
+                    : ColoredBox(
+                        color: p.mapBg,
+                        child: AppGoogleMap(
+                          key: ValueKey(sel!.id),
+                          initialCamera: CameraPosition(target: pos.g, zoom: 18),
+                          markers: {
+                            if (markerIcons.truck(sel.status, 22)
+                                case final icon?)
                               Marker(
-                                point: pos,
-                                width: 60,
-                                height: 60,
-                                child: Center(
-                                  child: TruckSvg(
-                                    status: sel.status,
-                                    width: 22,
-                                  ),
-                                ),
+                                markerId: MarkerId(sel.id),
+                                position: pos.g,
+                                icon: icon,
+                                anchor: const Offset(0.5, 0.5),
+                                flat: true,
                               ),
-                            ],
-                          ),
-                        ],
+                          },
+                        ),
                       ),
               ),
               if (_searching)

@@ -1,10 +1,7 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -12,9 +9,8 @@ import '../../core/network/api_client.dart';
 import '../../core/prefs.dart';
 import '../../core/theme/palette.dart';
 import '../../core/widgets/app_widgets.dart' show mapsUri, openLink;
-import '../../core/widgets/map_tiles.dart';
+import '../../core/widgets/gmap.dart';
 import '../../core/widgets/shell_widgets.dart';
-import '../../core/widgets/truck_svg.dart';
 import '../../data/auth/auth_controller.dart';
 import '../../data/fleet.dart' show fleetNow;
 import '../../data/reports/reports.dart';
@@ -52,8 +48,9 @@ class VehicleDetailScreen extends StatefulWidget {
 
 class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     with SingleTickerProviderStateMixin {
-  final _map = MapController();
+  GoogleMapController? _map;
   late final Ticker _ticker;
+  Duration _lastFrame = Duration.zero;
   bool _ready = false;
   bool _follow = true;
   final _frame = ValueNotifier(0);
@@ -63,6 +60,9 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   double _bodyH = 0;
   double _extent = 0;
   Offset get _lift => Offset(0, -_bodyH * _extent / 2);
+
+  /// Camera target that puts [p] in the middle of the uncovered map.
+  LatLng _aim(LatLng p, double zoom) => shiftByPx(p, zoom, -_lift);
   double _zoom = 16.5;
   late TrackedVehicle _last = fleetSource.byId(widget.id)!;
 
@@ -72,17 +72,27 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker((_) {
+    _ticker = createTicker((elapsed) {
       if (!mounted) return;
+      // The marker lives in the native map: update it ~8×/s, not per frame.
+      if (elapsed - _lastFrame < const Duration(milliseconds: 120) &&
+          elapsed >= _lastFrame) {
+        return;
+      }
+      _lastFrame = elapsed;
       final f = _src.fix(_v, fleetNow);
       if (_ready && _follow && f.pos != null) {
-        _map.move(f.pos!, _map.camera.zoom, offset: _lift);
+        _map?.animateCamera(
+          CameraUpdate.newLatLng(_aim(f.pos!, _zoom).g),
+          duration: const Duration(milliseconds: 120),
+        );
       }
-      // Only the marker, trail and scale bar redraw every frame; the rest
+      // Only the marker, trail and scale bar redraw on each tick; the rest
       // of the screen (and the pull-up sheet) rebuilds on new positions.
       _frame.value++;
     })..start();
     prefs.addListener(_onPrefs);
+    markerIcons.addListener(_onPrefs);
     _src.addListener(_onPrefs);
     WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
   }
@@ -90,6 +100,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   @override
   void dispose() {
     prefs.removeListener(_onPrefs);
+    markerIcons.removeListener(_onPrefs);
     _src.removeListener(_onPrefs);
     _ticker.dispose();
     _frame.dispose();
@@ -112,7 +123,11 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     final p = _src.fix(_v, fleetNow).pos;
     if (p == null || !_ready) return;
     setState(() => _follow = true);
-    _map.move(p, 16.5, offset: _lift);
+    _map?.animateCamera(
+      CameraUpdate.newCameraPosition(
+        CameraPosition(target: _aim(p, 16.5).g, zoom: 16.5),
+      ),
+    );
   }
 
   void _directions(LatLng? p) {
@@ -215,59 +230,41 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
                           ),
                         ),
                       )
-                    : FlutterMap(
-                        mapController: _map,
-                        options: MapOptions(
-                          initialCenter: pos,
-                          initialZoom: _zoom,
-                          minZoom: 3,
-                          maxZoom: 19,
-                          backgroundColor: p.mapBg,
-                          interactionOptions: const InteractionOptions(
-                            flags:
-                                InteractiveFlag.all & ~InteractiveFlag.rotate,
-                          ),
-                          onMapReady: () {
-                            _map.move(pos, _zoom, offset: _lift);
-                            setState(() => _ready = true);
-                          },
-                          onPositionChanged: (cam, gesture) {
-                            _zoom = cam.zoom;
-                            if (gesture && _follow) {
-                              setState(() => _follow = false);
-                            }
+                    : ColoredBox(
+                        color: p.mapBg,
+                        child: ValueListenableBuilder(
+                          valueListenable: _frame,
+                          builder: (context, _, _) {
+                            final now = _src.fix(_v, fleetNow);
+                            final icon = markerIcons.truck(_v.status, 24);
+                            return AppGoogleMap(
+                              initialCamera: CameraPosition(
+                                target: _aim(pos, _zoom).g,
+                                zoom: _zoom,
+                              ),
+                              polylines: _trail(_v),
+                              markers: {
+                                if (icon != null)
+                                  Marker(
+                                    markerId: const MarkerId('vehicle'),
+                                    position: (now.pos ?? pos).g,
+                                    icon: icon,
+                                    anchor: const Offset(0.5, 0.5),
+                                    rotation: now.heading,
+                                    flat: true,
+                                  ),
+                              },
+                              onMapCreated: (m) => setState(() {
+                                _map = m;
+                                _ready = true;
+                              }),
+                              onCameraMove: (cam) => _zoom = cam.zoom,
+                              onUserGesture: () {
+                                if (_follow) setState(() => _follow = false);
+                              },
+                            );
                           },
                         ),
-                        children: [
-                          ...mapLayers(context),
-                          ValueListenableBuilder(
-                            valueListenable: _frame,
-                            builder: (context, _, _) =>
-                                PolylineLayer(polylines: _trail(_v)),
-                          ),
-                          ValueListenableBuilder(
-                            valueListenable: _frame,
-                            builder: (context, _, _) {
-                              final now = _src.fix(_v, fleetNow);
-                              return MarkerLayer(
-                                markers: [
-                                  Marker(
-                                    point: now.pos ?? pos,
-                                    width: 64,
-                                    height: 64,
-                                    child: Center(
-                                      child: TruckSvg(
-                                        status: _v.status,
-                                        width: 24,
-                                        heading: now.heading,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                        ],
                       ),
               ),
               Positioned(
@@ -360,23 +357,22 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
     );
   }
 
-  double _mpp(LatLng? pos) {
-    final lat = pos?.latitude ?? 19;
-    return 156543.03392 * math.cos(lat * math.pi / 180) / math.pow(2, _zoom);
-  }
+  double _mpp(LatLng? pos) => metersPerPixel(pos?.latitude ?? 19, _zoom);
 
-  List<Polyline> _trail(TrackedVehicle v) {
+  Set<Polyline> _trail(TrackedVehicle v) {
     final pts = _src.trail(v, fleetNow);
-    if (pts.length < 2) return const [];
-    return [
+    if (pts.length < 2) return const {};
+    return {
       Polyline(
-        points: pts,
-        strokeWidth: 4,
+        polylineId: const PolylineId('trail'),
+        points: [for (final x in pts) x.g],
+        width: 4,
         color: const Color(0xFF1E4CFF),
-        strokeCap: StrokeCap.round,
-        strokeJoin: StrokeJoin.round,
+        startCap: Cap.roundCap,
+        endCap: Cap.roundCap,
+        jointType: JointType.round,
       ),
-    ];
+    };
   }
 
   List<Widget> _sheet(TrackedVehicle v, LiveFix f, LatLng? pos, Color color) {

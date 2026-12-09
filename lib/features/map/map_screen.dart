@@ -4,16 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/prefs.dart';
 import '../../core/theme/palette.dart';
 import '../../core/widgets/app_widgets.dart' show mapsUri;
-import '../../core/widgets/map_tiles.dart';
+import '../../core/widgets/gmap.dart';
 import '../../core/widgets/shell_widgets.dart';
-import '../../core/widgets/truck_svg.dart';
 import '../../data/fleet.dart' show VehicleStatus, fleetNow;
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
@@ -34,11 +32,14 @@ class MapScreen extends StatefulWidget {
 }
 
 class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
-  final _map = MapController();
+  GoogleMapController? _map;
   late final Ticker _ticker = createTicker(_onTick);
   bool _ready = false;
   bool _fitted = false;
   double _zoom = 11;
+  LatLng _center = _initialCenter;
+  Size _size = Size.zero;
+  Duration _lastPaint = Duration.zero;
   FleetFilter _filter = FleetFilter.all;
   String? _selectedId;
 
@@ -52,6 +53,7 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     super.initState();
     if (widget.active) _ticker.start();
     prefs.addListener(_onPrefs);
+    markerIcons.addListener(_onPrefs);
   }
 
   @override
@@ -64,6 +66,7 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   @override
   void dispose() {
     prefs.removeListener(_onPrefs);
+    markerIcons.removeListener(_onPrefs);
     _ticker.dispose();
     super.dispose();
   }
@@ -72,12 +75,18 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     if (mounted) setState(() {});
   }
 
-  void _onTick(Duration _) {
+  void _onTick(Duration elapsed) {
     if (!mounted) return;
     if (_ready && !_fitted && _src.vehicles.isNotEmpty) {
       _fitted = true;
       _fitFleet(animate: false);
     }
+    // Markers live in the native map: push positions ~8×/s, not every frame.
+    if (elapsed - _lastPaint < const Duration(milliseconds: 120) &&
+        elapsed >= _lastPaint) {
+      return;
+    }
+    _lastPaint = elapsed;
     setState(() {});
   }
 
@@ -93,24 +102,14 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   }
 
   void _flyTo(LatLng dest, double zoom) {
-    if (!_ready) return;
-    final cam = _map.camera;
-    final lat = Tween(begin: cam.center.latitude, end: dest.latitude);
-    final lng = Tween(begin: cam.center.longitude, end: dest.longitude);
-    final z = Tween(begin: cam.zoom, end: zoom);
-    final c = AnimationController(
-      vsync: this,
+    _map?.animateCamera(
+      CameraUpdate.newCameraPosition(CameraPosition(target: dest.g, zoom: zoom)),
       duration: const Duration(milliseconds: 700),
     );
-    final a = CurvedAnimation(parent: c, curve: Curves.easeInOutCubic);
-    c.addListener(
-      () => _map.move(LatLng(lat.evaluate(a), lng.evaluate(a)), z.evaluate(a)),
-    );
-    c.addStatusListener((s) {
-      if (s == AnimationStatus.completed) c.dispose();
-    });
-    c.forward();
   }
+
+  void _jumpTo(CameraPosition cam) =>
+      _map?.moveCamera(CameraUpdate.newCameraPosition(cam));
 
   List<TrackedVehicle> _visible() => _filter == FleetFilter.all
       ? _src.vehicles
@@ -121,15 +120,18 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     final pts = [for (final v in _visible()) ?_src.fix(v, now).pos];
     if (pts.isEmpty || !_ready) return;
     if (pts.length == 1) {
-      animate ? _flyTo(pts.first, 15) : _map.move(pts.first, 15);
+      animate
+          ? _flyTo(pts.first, 15)
+          : _jumpTo(CameraPosition(target: pts.first.g, zoom: 15));
       return;
     }
-    final fit = CameraFit.coordinates(
-      coordinates: pts,
-      padding: const EdgeInsets.fromLTRB(50, 100, 60, 40),
+    final fit = fitCamera(
+      pts,
+      _size,
+      const EdgeInsets.fromLTRB(50, 100, 60, 40),
       maxZoom: 15,
-    ).fit(_map.camera);
-    animate ? _flyTo(fit.center, fit.zoom) : _map.move(fit.center, fit.zoom);
+    );
+    animate ? _flyTo(fit.target.ll, fit.zoom) : _jumpTo(fit);
   }
 
   void _open(TrackedVehicle v) {
@@ -266,24 +268,30 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       ),
       body: Stack(
         children: [
-          FlutterMap(
-            mapController: _map,
-            options: MapOptions(
-              initialCenter: _initialCenter,
-              initialZoom: _zoom,
-              minZoom: 3,
-              maxZoom: 19,
-              backgroundColor: p.mapBg,
-              interactionOptions: const InteractionOptions(
-                flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-              ),
-              onMapReady: () => setState(() => _ready = true),
-              onPositionChanged: (camera, _) => _zoom = camera.zoom,
+          Positioned.fill(
+            child: LayoutBuilder(
+              builder: (context, c) {
+                _size = c.biggest;
+                return ColoredBox(
+                  color: p.mapBg,
+                  child: AppGoogleMap(
+                    initialCamera: CameraPosition(
+                      target: _initialCenter.g,
+                      zoom: _zoom,
+                    ),
+                    markers: _markers(now),
+                    onMapCreated: (m) => setState(() {
+                      _map = m;
+                      _ready = true;
+                    }),
+                    onCameraMove: (cam) {
+                      _zoom = cam.zoom;
+                      _center = cam.target.ll;
+                    },
+                  ),
+                );
+              },
             ),
-            children: [
-              ...mapLayers(context),
-              MarkerLayer(markers: _markers(now)),
-            ],
           ),
           Positioned(top: 6, left: 10, child: ScaleBar(metersPerPixel: _mpp())),
           Positioned(
@@ -326,19 +334,14 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
               ],
             ),
           ),
-          const Positioned(left: 8, bottom: 6, child: MapCredit()),
         ],
       ),
     );
   }
 
-  double _mpp() {
-    if (!_ready) return 40;
-    final lat = _map.camera.center.latitude;
-    return 156543.03392 * math.cos(lat * math.pi / 180) / math.pow(2, _zoom);
-  }
+  double _mpp() => _ready ? metersPerPixel(_center.latitude, _zoom) : 40;
 
-  List<Marker> _markers(double now) {
+  Set<Marker> _markers(double now) {
     final fixes = <TrackedVehicle, LiveFix>{};
     for (final v in _visible()) {
       final f = _src.fix(v, now);
@@ -347,51 +350,49 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     final w = _zoom >= 15 ? 22.0 : (_zoom >= 13.5 ? 17.0 : 14.0);
     final labels = prefs.showLabels;
 
-    Marker one(TrackedVehicle v, LiveFix f) => Marker(
-      key: ValueKey('v${v.id}'),
-      point: f.pos!,
-      width: labels ? 110 : w * 2.6,
-      height: w * 2.6 + (labels ? 16 : 0),
-      child: GestureDetector(
-        onTap: () => _open(v),
-        child: Column(
-          children: [
-            SizedBox(
-              width: w * 2.6,
-              height: w * 2.6,
-              child: Center(
-                child: Opacity(
-                  opacity: v.status == VehicleStatus.offline ? 0.8 : 1,
-                  child: TruckSvg(
-                    status: v.status,
-                    width: w,
-                    heading: f.heading,
-                  ),
-                ),
-              ),
-            ),
-            if (labels) _PlateLabel(text: v.title),
-          ],
-        ),
-      ),
-    );
+    final truckH = w * 2;
+    Iterable<Marker> one(TrackedVehicle v, LiveFix f) sync* {
+      final selected = v.id == _selectedId;
+      final icon = markerIcons.truck(v.status, w);
+      if (icon != null) {
+        yield Marker(
+          markerId: MarkerId('v${v.id}'),
+          position: f.pos!.g,
+          icon: icon,
+          anchor: const Offset(0.5, 0.5),
+          rotation: f.heading,
+          flat: true,
+          alpha: v.status == VehicleStatus.offline ? 0.8 : 1,
+          zIndexInt: selected ? 2 : 1,
+          consumeTapEvents: true,
+          onTap: () => _open(v),
+        );
+      }
+      if (labels) {
+        final plate = markerIcons.plate(v.title, truckH / 2 + 2);
+        if (plate != null) {
+          yield Marker(
+            markerId: MarkerId('l${v.id}'),
+            position: f.pos!.g,
+            icon: plate,
+            anchor: const Offset(0.5, 0),
+            zIndexInt: selected ? 2 : 0,
+            consumeTapEvents: true,
+            onTap: () => _open(v),
+          );
+        }
+      }
+    }
 
     if (!_ready || _zoom >= _clusterBelow) {
-      final out = [for (final e in fixes.entries) one(e.key, e.value)];
-      // Selected on top.
-      out.sort(
-        (a, b) =>
-            (a.key == ValueKey('v$_selectedId') ? 1 : 0) -
-            (b.key == ValueKey('v$_selectedId') ? 1 : 0),
-      );
-      return out;
+      return {for (final e in fixes.entries) ...one(e.key, e.value)};
     }
     // Greedy screen-space clustering.
     const radius = 46.0;
     final centres = <Offset>[];
     final groups = <List<TrackedVehicle>>[];
     for (final e in fixes.entries) {
-      final pt = _map.camera.projectAtZoom(e.value.pos!, _zoom);
+      final pt = worldPx(e.value.pos!, _zoom);
       var joined = false;
       for (var i = 0; i < centres.length; i++) {
         if ((centres[i] - pt).distanceSquared < radius * radius) {
@@ -405,12 +406,12 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
         groups.add([e.key]);
       }
     }
-    return [
+    return {
       for (final g in groups)
         if (g.length == 1)
-          one(g.first, fixes[g.first]!)
+          ...one(g.first, fixes[g.first]!)
         else
-          () {
+          ?() {
             var lat = 0.0, lng = 0.0;
             for (final v in g) {
               lat += fixes[v]!.pos!.latitude;
@@ -418,18 +419,20 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
             }
             final c = LatLng(lat / g.length, lng / g.length);
             final size = 36.0 + math.min(g.length, 40) * 0.5;
+            final icon = markerIcons.cluster(g.length, size);
+            if (icon == null) return null;
             return Marker(
-              point: c,
-              width: size,
-              height: size,
-              child: GestureDetector(
-                onTap: () =>
-                    _flyTo(c, math.min(_zoom + 2, _clusterBelow + 0.6)),
-                child: _Cluster(count: g.length),
-              ),
+              markerId: MarkerId('c${g.first.id}'),
+              position: c.g,
+              icon: icon,
+              anchor: const Offset(0.5, 0.5),
+              zIndexInt: 3,
+              consumeTapEvents: true,
+              onTap: () =>
+                  _flyTo(c, math.min(_zoom + 2, _clusterBelow + 0.6)),
             );
           }(),
-    ];
+    };
   }
 }
 
@@ -503,62 +506,6 @@ class _CountChip extends StatelessWidget {
               ),
               const SizedBox(width: 16),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PlateLabel extends StatelessWidget {
-  const _PlateLabel({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(3),
-    ),
-    child: Text(
-      text,
-      maxLines: 1,
-      style: const TextStyle(
-        fontSize: 10,
-        fontWeight: FontWeight.w600,
-        color: Color(0xFF202026),
-      ),
-    ),
-  );
-}
-
-class _Cluster extends StatelessWidget {
-  const _Cluster({required this.count});
-
-  final int count;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: AppPalette.inactive.withValues(alpha: 0.25),
-      ),
-      padding: const EdgeInsets.all(4),
-      child: Container(
-        decoration: const BoxDecoration(
-          shape: BoxShape.circle,
-          color: AppPalette.inactive,
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          '$count',
-          style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
           ),
         ),
       ),

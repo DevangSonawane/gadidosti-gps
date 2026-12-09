@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_widgets.dart';
 import '../../data/auth/auth_controller.dart';
 
@@ -53,6 +54,12 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The sign-in page is always the white brand page, so its fields use the
+    // light theme too (otherwise dark mode gives dark boxes with dark text).
+    return Theme(data: AppTheme.light, child: _page(context));
+  }
+
+  Widget _page(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
@@ -191,30 +198,6 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const Spacer(),
                         const SizedBox(height: 20),
-                        Center(
-                          child: TextButton(
-                            onPressed: _loading ? null : auth.enterDemo,
-                            child: const Text.rich(
-                              TextSpan(
-                                text: 'No account yet? ',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: AppColors.textSecondary,
-                                ),
-                                children: [
-                                  TextSpan(
-                                    text: 'Preview with demo data',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.brandInk,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
                       ],
                     ),
                   ),

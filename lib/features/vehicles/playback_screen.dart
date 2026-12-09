@@ -3,15 +3,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../core/prefs.dart';
 import '../../core/theme/palette.dart';
 import '../../core/widgets/date_range_picker.dart';
-import '../../core/widgets/map_tiles.dart';
+import '../../core/widgets/gmap.dart';
 import '../../core/widgets/shell_widgets.dart';
-import '../../core/widgets/truck_svg.dart';
 import '../../data/reports/reports.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 import '../settings/settings_screen.dart' show SettingsGroup, SwitchTile;
@@ -32,8 +30,14 @@ class PlaybackScreen extends StatefulWidget {
 
 class _PlaybackScreenState extends State<PlaybackScreen>
     with SingleTickerProviderStateMixin {
-  final _map = MapController();
+  GoogleMapController? _map;
   late final Ticker _ticker = createTicker(_tick);
+  Size _size = Size.zero;
+  Duration _lastCam = Duration.zero;
+
+  /// Truck position as last sent to the map while playing (null: use the
+  /// live playhead).
+  PlaybackPoint? _shown;
   bool _ready = false;
   DateTimeRange2 _range = DateTimeRange2.today();
   PlaybackData? _data;
@@ -49,11 +53,13 @@ class _PlaybackScreenState extends State<PlaybackScreen>
     super.initState();
     _load();
     prefs.addListener(_onPrefs);
+    markerIcons.addListener(_onPrefs);
   }
 
   @override
   void dispose() {
     prefs.removeListener(_onPrefs);
+    markerIcons.removeListener(_onPrefs);
     _ticker.dispose();
     super.dispose();
   }
@@ -76,12 +82,19 @@ class _PlaybackScreenState extends State<PlaybackScreen>
   }
 
   void _fit(PlaybackData d) {
-    final fit = CameraFit.coordinates(
-      coordinates: [for (final x in d.points) x.pos],
-      padding: const EdgeInsets.fromLTRB(40, 70, 60, 40),
-    ).fit(_map.camera);
-    _map.move(fit.center, fit.zoom);
+    final fit = fitCamera(
+      [for (final x in d.points) x.pos],
+      _size,
+      const EdgeInsets.fromLTRB(40, 70, 60, 40),
+    );
+    _map?.moveCamera(CameraUpdate.newCameraPosition(fit));
   }
+
+  void _moveTo(LatLng p, [double? zoom]) => _map?.moveCamera(
+    zoom == null
+        ? CameraUpdate.newLatLng(p.g)
+        : CameraUpdate.newLatLngZoom(p.g, zoom),
+  );
 
   void _tick(Duration elapsed) {
     final d = _data;
@@ -95,8 +108,16 @@ class _PlaybackScreenState extends State<PlaybackScreen>
         _ticker.stop();
       }
     });
-    final pt = _point(d);
-    if (_ready) _map.move(pt.pos, _map.camera.zoom);
+    // Follow the truck ~8×/s; the native map can't take a move per frame.
+    if (elapsed - _lastCam >= const Duration(milliseconds: 120) ||
+        !_playing) {
+      _lastCam = elapsed;
+      _shown = _point(d);
+      _map?.animateCamera(
+        CameraUpdate.newLatLng(_shown!.pos.g),
+        duration: const Duration(milliseconds: 120),
+      );
+    }
   }
 
   PlaybackPoint _point(PlaybackData d) {
@@ -133,9 +154,10 @@ class _PlaybackScreenState extends State<PlaybackScreen>
     });
     if (_playing) {
       _last = Duration.zero;
+      _lastCam = Duration.zero;
       _ticker.stop();
       _ticker.start();
-      _map.move(_point(d).pos, math.max(_map.camera.zoom, 14));
+      _moveTo(_point(d).pos, math.max(_zoom, 14));
     } else {
       _ticker.stop();
     }
@@ -175,77 +197,39 @@ class _PlaybackScreenState extends State<PlaybackScreen>
           Expanded(
             child: Stack(
               children: [
-                FlutterMap(
-                  mapController: _map,
-                  options: MapOptions(
-                    initialCenter:
-                        widget.vehicle.position ?? const LatLng(19.1, 72.9),
-                    initialZoom: _zoom,
-                    minZoom: 3,
-                    maxZoom: 19,
-                    backgroundColor: p.mapBg,
-                    interactionOptions: const InteractionOptions(
-                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-                    ),
-                    onMapReady: () {
-                      _ready = true;
-                      if (d != null && d.points.length > 1) _fit(d);
-                    },
-                    onPositionChanged: (c, _) => _zoom = c.zoom,
-                  ),
-                  children: [
-                    ...mapLayers(context),
-                    if (pts.length > 1 && prefs.playbackShowRoute)
-                      PolylineLayer(
-                        polylines: [
-                          Polyline(
-                            points: [for (final x in pts) x.pos],
-                            strokeWidth: 3,
-                            color: _route,
+                Positioned.fill(
+                  child: LayoutBuilder(
+                    builder: (context, c) {
+                      _size = c.biggest;
+                      return ColoredBox(
+                        color: p.mapBg,
+                        child: AppGoogleMap(
+                          initialCamera: CameraPosition(
+                            target: (widget.vehicle.position ??
+                                    const LatLng(19.1, 72.9))
+                                .g,
+                            zoom: _zoom,
                           ),
-                        ],
-                      ),
-                    if (pts.length > 1)
-                      MarkerLayer(
-                        markers: [
-                          Marker(
-                            point: pts.last.pos,
-                            width: 30,
-                            height: 30,
-                            alignment: Alignment.topRight,
-                            child: const Icon(
-                              Icons.flag,
-                              color: Color(0xFF2EA84A),
-                              size: 28,
-                            ),
-                          ),
-                          if (prefs.playbackShowStop)
-                            for (var i = 0; i < d!.stops.length; i++)
-                              if (d.stops[i].$2.inMinutes >=
-                                  prefs.playbackStopMin)
-                                Marker(
-                                  point: d.stops[i].$1,
-                                  width: 26,
-                                  height: 32,
-                                  alignment: Alignment.topCenter,
-                                  child: _StopPin(n: i + 1),
-                                ),
-                          if (cur != null)
-                            Marker(
-                              point: cur.pos,
-                              width: 56,
-                              height: 56,
-                              child: Center(
-                                child: TruckSvg(
-                                  status: widget.vehicle.status,
-                                  width: 20,
-                                  heading: cur.heading,
-                                ),
+                          polylines: {
+                            if (pts.length > 1 && prefs.playbackShowRoute)
+                              Polyline(
+                                polylineId: const PolylineId('route'),
+                                points: [for (final x in pts) x.pos.g],
+                                width: 3,
+                                color: _route,
                               ),
-                            ),
-                        ],
-                      ),
-                  ],
+                          },
+                          markers: _markers(d, _playing ? _shown ?? cur : cur),
+                          onMapCreated: (m) {
+                            _map = m;
+                            _ready = true;
+                            if (d != null && d.points.length > 1) _fit(d);
+                          },
+                          onCameraMove: (cam) => _zoom = cam.zoom,
+                        ),
+                      );
+                    },
+                  ),
                 ),
                 Positioned(
                   top: 6,
@@ -355,7 +339,6 @@ class _PlaybackScreenState extends State<PlaybackScreen>
                       ),
                     ),
                   ),
-                const Positioned(left: 8, bottom: 6, child: MapCredit()),
               ],
             ),
           ),
@@ -367,7 +350,7 @@ class _PlaybackScreenState extends State<PlaybackScreen>
             onSeek: (v) => setState(() {
               _pos = v * (pts.length - 1);
               if (d != null && _ready && pts.length > 1) {
-                _map.move(_point(d).pos, _map.camera.zoom);
+                _moveTo(_point(d).pos);
               }
             }),
             onToggle: _toggle,
@@ -378,32 +361,41 @@ class _PlaybackScreenState extends State<PlaybackScreen>
       ),
     );
   }
-}
 
-class _StopPin extends StatelessWidget {
-  const _StopPin({required this.n});
-
-  final int n;
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      alignment: Alignment.topCenter,
-      children: [
-        const Icon(Icons.location_on, size: 30, color: Color(0xFFE53935)),
-        Positioned(
-          top: 5,
-          child: Text(
-            '$n',
-            style: const TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
-          ),
+  Set<Marker> _markers(PlaybackData? d, PlaybackPoint? cur) {
+    if (d == null || d.points.length < 2) return const {};
+    final flag = markerIcons.flag();
+    final truck = markerIcons.truck(widget.vehicle.status, 20);
+    return {
+      if (flag != null)
+        Marker(
+          markerId: const MarkerId('end'),
+          position: d.points.last.pos.g,
+          icon: flag,
+          anchor: const Offset(0.15, 0.95),
         ),
-      ],
-    );
+      if (prefs.playbackShowStop)
+        for (var i = 0; i < d.stops.length; i++)
+          if (d.stops[i].$2.inMinutes >= prefs.playbackStopMin)
+            if (markerIcons.stopPin(i + 1) case final pin?)
+              Marker(
+                markerId: MarkerId('stop$i'),
+                position: d.stops[i].$1.g,
+                icon: pin,
+                anchor: const Offset(0.5, 1),
+                zIndexInt: 1,
+              ),
+      if (cur != null && truck != null)
+        Marker(
+          markerId: const MarkerId('truck'),
+          position: cur.pos.g,
+          icon: truck,
+          anchor: const Offset(0.5, 0.5),
+          rotation: cur.heading,
+          flat: true,
+          zIndexInt: 2,
+        ),
+    };
   }
 }
 
