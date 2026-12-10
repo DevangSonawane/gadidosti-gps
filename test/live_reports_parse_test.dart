@@ -30,6 +30,45 @@ void main() {
     expect(driverOf(v), 'Samsher Singh');
   });
 
+  test('v3 device fields: voltage, corrected odometer, address', () {
+    final base = {
+      'deviceImei': '869727073796771',
+      'name': 'HR46G8875',
+      'latitude': '28.770392',
+      'longitude': '76.776455',
+      'speed': 0,
+    };
+    final v = TrackedVehicle.fromJson({
+      ...base,
+      'address': 'Sampla Bus Stand, HR, India',
+      'voltage': 25.4,
+      'external_power': '12.8',
+      // Admin correction after a device swap: the vendor's metre reading
+      // no longer agrees and must not replace the corrected value.
+      'odometer': 50000,
+      'totalDistance': 50000400.0,
+      'odometerOverridden': true,
+      'today_km': 42.5,
+    });
+    expect(v.externalVoltage, 25.4);
+    expect(v.odometerKm, 50000);
+    expect(v.odometerOverridden, isTrue);
+    expect(v.todayKm, 42.5);
+    expect(placeLabel(v, v.position, null), 'Sampla Bus Stand, HR, India');
+
+    final w = TrackedVehicle.fromJson({
+      ...base,
+      'address': null,
+      'voltage': null,
+      'odometer': 34123,
+      'totalDistance': 34123129.23,
+    });
+    expect(w.externalVoltage, isNull);
+    expect(w.odometerOverridden, isFalse);
+    expect(w.odometerKm, closeTo(34123.13, 0.01));
+    expect(placeLabel(w, w.position, null), '28.77039, 76.77645');
+  });
+
   test('travel row reads snake_case and camelCase alike', () {
     for (final j in [
       {

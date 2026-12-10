@@ -9,6 +9,7 @@ import '../../core/widgets/shell_widgets.dart';
 import '../../data/fleet.dart' show fleetNow;
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
+import '../../data/tracking/geo_address.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 import 'vehicle_detail_screen.dart';
 import 'vehicle_widgets.dart';
@@ -19,7 +20,11 @@ class VehiclesScreen extends StatefulWidget {
     super.key,
     required this.filter,
     required this.onTrack,
+    this.active = true,
   });
+
+  /// Shown in the shell right now; the "4m ago" refresh pauses otherwise.
+  final bool active;
 
   /// Owned by the shell so the dashboard can open this screen pre-filtered.
   final ValueNotifier<FleetFilter> filter;
@@ -38,8 +43,12 @@ class _VehiclesScreenState extends State<VehiclesScreen> {
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted) setState(() {});
+    // Keeps "4m ago" labels current; only while this tab is on screen and
+    // no page is pushed over it.
+    _tick = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && widget.active && TickerMode.valuesOf(context).enabled) {
+        setState(() {});
+      }
     });
   }
 
@@ -248,10 +257,13 @@ class VehicleStatusCard extends StatelessWidget {
                         text: formatStamp(v.lastActivity),
                       ),
                       const SizedBox(height: 6),
-                      _Line(
-                        icon: Icons.location_on,
-                        text: placeLabel(v, fix.pos, fix.area),
-                        maxLines: 2,
+                      ListenableBuilder(
+                        listenable: geoAddress,
+                        builder: (_, _) => _Line(
+                          icon: Icons.location_on,
+                          text: placeLabel(v, fix.pos, fix.area),
+                          maxLines: 2,
+                        ),
                       ),
                       const SizedBox(height: 7),
                       Divider(height: 1, color: p.divider),

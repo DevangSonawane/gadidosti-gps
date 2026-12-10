@@ -18,8 +18,10 @@ import '../../data/fleet.dart' show fleetNow;
 import '../../data/reports/reports.dart';
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
+import '../../data/tracking/geo_address.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 import '../alerts/alerts_screen.dart';
+import '../mechanics/mechanics_screen.dart';
 import 'immobilize_screen.dart';
 import 'playback_screen.dart';
 import 'vehicle_widgets.dart';
@@ -57,6 +59,12 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   bool _ready = false;
   bool _follow = true;
   final _frame = ValueNotifier(0);
+  LatLng? _lastPos;
+  double? _lastHeading;
+
+  /// Redraw on the next tick even if the truck hasn't moved (zoom changed,
+  /// follow turned back on…).
+  bool _forceFrame = true;
 
   // The map fills the screen behind the pull-up sheet; these keep the
   // vehicle centred in the part of the map the sheet doesn't cover.
@@ -98,6 +106,13 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       }
       _lastFrame = elapsed;
       final f = _src.fix(_v, fleetNow);
+      // Parked truck: same spot as last tick, so skip the native camera
+      // call and the redraw (they used to run 8×/s regardless).
+      final moved = f.pos != _lastPos || f.heading != _lastHeading;
+      if (!moved && !_forceFrame) return;
+      _forceFrame = false;
+      _lastPos = f.pos;
+      _lastHeading = f.heading;
       if (_ready && _follow && f.pos != null) {
         _map?.animateCamera(
           CameraUpdate.newLatLng(_aim(f.pos!, _zoom).g),
@@ -149,6 +164,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
   void _recenter() {
     final p = _src.fix(_v, fleetNow).pos;
     if (p == null || !_ready) return;
+    _forceFrame = true;
     setState(() => _follow = true);
     _map?.animateCamera(
       CameraUpdate.newCameraPosition(
@@ -285,7 +301,10 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
                                 _map = m;
                                 _ready = true;
                               }),
-                              onCameraMove: (cam) => _zoom = cam.zoom,
+                              onCameraMove: (cam) {
+                                _zoom = cam.zoom;
+                                _forceFrame = true;
+                              },
                               onUserGesture: () {
                                 if (_follow) setState(() => _follow = false);
                               },
@@ -380,6 +399,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
         onAlert: () => _push(AlertsScreen(vehicle: v.title)),
         onShare: () => _share(v, pos),
         onImmobilize: () => _push(ImmobilizeScreen(vehicle: v)),
+        onMechanics: () => _push(MechanicsScreen(vehicleId: v.id)),
       ),
     );
   }
@@ -470,17 +490,39 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       ),
       row(
         Icons.location_on,
-        Text(
-          placeLabel(v, pos, f.area),
-          style: TextStyle(
-            fontSize: 13.5,
-            height: 1.3,
-            fontWeight: FontWeight.w600,
-            color: p.text,
+        ListenableBuilder(
+          listenable: geoAddress,
+          builder: (_, _) => Text(
+            placeLabel(v, pos, f.area),
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.3,
+              fontWeight: FontWeight.w600,
+              color: p.text,
+            ),
           ),
         ),
         h: 55,
       ),
+      if (pos != null)
+        InkWell(
+          onTap: () => _push(MechanicsScreen(vehicleId: v.id)),
+          child: row(
+            Icons.build_rounded,
+            Text(
+              'Find mechanics near this location',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: p.action,
+              ),
+            ),
+            trailing: Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Icon(LucideIcons.chevron_right, size: 20, color: p.action),
+            ),
+          ),
+        ),
       Divider(height: 1, indent: 18, endIndent: 18, color: p.divider),
       row(
         Icons.watch_later_outlined,
@@ -561,7 +603,16 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       ),
       _GridRow(
         cells: [
-          _Cell(odo ?? '--', 'Odometer', _cOdo),
+          _Cell(
+            odo ?? '--',
+            v.odometerOverridden ? 'Odometer (corrected)' : 'Odometer',
+            _cOdo,
+            onTap: () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              builder: (_) => _OdometerSheet(vehicle: v),
+            ),
+          ),
           _Cell('${f.speed} km/h', 'Speed', _cSpeed),
           _Cell(fuelOf(v) == null ? '--' : '${fuelOf(v)}', 'Fuel', _cFuel),
         ],
@@ -643,11 +694,14 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
 }
 
 class _Cell {
-  const _Cell(this.value, this.label, this.color);
+  const _Cell(this.value, this.label, this.color, {this.onTap});
 
   final String value;
   final String label;
   final Color color;
+
+  /// Makes the cell tappable and adds a small pencil to its label.
+  final VoidCallback? onTap;
 }
 
 /// Three-column band; with [middle] the centre is an icon + label.
@@ -661,9 +715,10 @@ class _GridRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.pal;
-    Widget cell(_Cell c) => Expanded(
-      child: Column(
+    Widget cell(_Cell c) {
+      final body = Column(
         mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(
             c.value,
@@ -671,14 +726,35 @@ class _GridRow extends StatelessWidget {
             style: TextStyle(fontSize: 14.5, color: c.color),
           ),
           const SizedBox(height: 2),
-          Text(
-            c.label,
-            maxLines: 1,
-            style: TextStyle(fontSize: 12.5, color: p.text),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  c.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, color: p.text),
+                ),
+              ),
+              if (c.onTap != null) ...[
+                const SizedBox(width: 3),
+                Icon(LucideIcons.pencil, size: 11, color: p.textSecondary),
+              ],
+            ],
           ),
         ],
-      ),
-    );
+      );
+      return Expanded(
+        child: c.onTap == null
+            ? body
+            : InkWell(
+                onTap: c.onTap,
+                child: SizedBox.expand(child: body),
+              ),
+      );
+    }
+
     return Container(
       height: 60,
       decoration: BoxDecoration(
@@ -722,10 +798,11 @@ class _BottomBar extends StatelessWidget {
     required this.onAlert,
     required this.onShare,
     required this.onImmobilize,
+    required this.onMechanics,
   });
 
   final int alertCount;
-  final VoidCallback onPlayback, onAlert, onShare, onImmobilize;
+  final VoidCallback onPlayback, onAlert, onShare, onImmobilize, onMechanics;
 
   @override
   Widget build(BuildContext context) {
@@ -784,6 +861,7 @@ class _BottomBar extends StatelessWidget {
             children: [
               item(Icons.play_arrow_rounded, 'Playback', onPlayback),
               item(Icons.warning_rounded, 'Alert', onAlert, badge: alertCount),
+              item(Icons.build_rounded, 'Mechanic', onMechanics),
               item(Icons.share, 'Share', onShare),
               item(Icons.lock, 'Immobilize', onImmobilize),
             ],
@@ -1034,6 +1112,142 @@ class _Unassigned extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Correct the lifetime odometer (`PATCH …/odometer`) when the GPS
+/// vendor's reading is wrong, e.g. after a device swap. Today's km is
+/// unaffected. The backend decides who may do it; a refusal is shown.
+class _OdometerSheet extends StatefulWidget {
+  const _OdometerSheet({required this.vehicle});
+
+  final TrackedVehicle vehicle;
+
+  @override
+  State<_OdometerSheet> createState() => _OdometerSheetState();
+}
+
+class _OdometerSheetState extends State<_OdometerSheet> {
+  late final _ctrl = TextEditingController(
+    text: widget.vehicle.odometerKm == null
+        ? ''
+        : widget.vehicle.odometerKm!.round().toString(),
+  );
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final km = double.tryParse(_ctrl.text.trim().replaceAll(',', ''));
+    if (km == null || km < 0 || km > 9999999) {
+      setState(() => _error = 'Enter the odometer in km, e.g. 50000');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await fleetSource.setOdometer(widget.vehicle, km);
+      if (mounted) {
+        Navigator.of(context).pop();
+        toast(context, 'Odometer set to ${km.round()} km');
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.isForbidden
+            ? 'Your account can’t correct the odometer. Ask an admin.'
+            : e.message;
+      });
+    } on UnsupportedError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final v = widget.vehicle;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom +
+            MediaQuery.paddingOf(context).bottom +
+            16,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 16),
+          Text(
+            'Correct odometer',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: p.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${v.title} · use this when the GPS reading is wrong, e.g. '
+            'after a device swap. Today’s km is not changed.',
+            style: TextStyle(fontSize: 13.5, color: p.textSecondary),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+            ],
+            onSubmitted: (_) => _save(),
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w600,
+              color: p.text,
+            ),
+            decoration: InputDecoration(
+              labelText: 'Odometer',
+              suffixText: 'km',
+              errorText: _error,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 48,
+            child: FilledButton(
+              onPressed: _busy ? null : _save,
+              child: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Save'),
+            ),
+          ),
+        ],
       ),
     );
   }

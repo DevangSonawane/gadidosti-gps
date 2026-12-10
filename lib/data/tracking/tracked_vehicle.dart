@@ -2,6 +2,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../fleet.dart' show VehicleStatus, Vehicle;
 import '../json_read.dart';
+import 'geo_address.dart';
 
 /// One GPS device as the UI sees it — built from a Bolt/Roadcast device
 /// object (`/api/tracking/devices`) or from the demo simulation.
@@ -28,6 +29,7 @@ class TrackedVehicle {
     this.demo,
     this.address,
     this.odometerKm,
+    this.odometerOverridden = false,
     this.todayKm,
     this.fuelPct,
     this.driverName,
@@ -53,6 +55,7 @@ class TrackedVehicle {
     final x = J(j);
     final driver = x.obj(['driver']);
     final power = _power(j['external_power'] ?? j['externalPower']);
+    final overridden = x.boolean(['odometerOverridden']) ?? false;
 
     final VehicleStatus status;
     if (cached || !hasPos || (raw?.toLowerCase() == 'offline')) {
@@ -85,7 +88,8 @@ class TrackedVehicle {
       position: hasPos ? LatLng(lat, lng) : null,
       status: status,
       address: x.str(['address']),
-      odometerKm: _odometer(x, j),
+      odometerKm: _odometer(x, j, overridden: overridden),
+      odometerOverridden: overridden,
       todayKm:
           x.dbl(['todayKm', 'today_km']) ??
           _metresToKm(_d(j['daily_distance'])),
@@ -95,7 +99,7 @@ class TrackedVehicle {
       immobilized: x.boolean(['immobilized']) ?? false,
       batteryLevel: _pct(x.dbl(['batteryLevel', 'battery_level'])),
       externalPower: power.$1,
-      externalVoltage: power.$2,
+      externalVoltage: _volts(x.dbl(['voltage'])) ?? power.$2,
       vendorStatus: _s(j['vehicle_status']),
       deviceTime: _t(j['deviceTime']),
       gpsValid: _b(j['valid']),
@@ -124,11 +128,21 @@ class TrackedVehicle {
     return _pct(pct);
   }
 
+  /// The backend's `voltage`: the vehicle's supply in volts, null without
+  /// a reading. Older backends omit it; then `external_power` is used.
+  static double? _volts(double? v) => v == null || v <= 0 ? null : v;
+
   /// Odometer in km. The backend rounds its `odometer` to whole km; the
   /// vendor's `totalDistance` is the same reading in metres, so use it for
-  /// the decimals when the two agree (guards against a unit change).
-  static double? _odometer(J x, Map<String, dynamic> j) {
+  /// the decimals when the two agree (guards against a unit change). An
+  /// admin-corrected `odometer` ([overridden]) is used exactly as sent.
+  static double? _odometer(
+    J x,
+    Map<String, dynamic> j, {
+    required bool overridden,
+  }) {
     final km = x.dbl(['odometer', 'odometerKm', 'odometer_km']);
+    if (overridden && km != null) return km;
     final precise = _metresToKm(_d(j['totalDistance']));
     if (precise == null) return km;
     if (km == null || (precise - km).abs() < 1) return precise;
@@ -172,6 +186,9 @@ class TrackedVehicle {
   /// Odometer in km (backend converts the vendor's metre `totalDistance`).
   final double? odometerKm;
 
+  /// An admin has corrected [odometerKm] on the dashboard at least once.
+  final bool odometerOverridden;
+
   /// Distance since 00:00 IST, from the position history.
   final double? todayKm;
 
@@ -189,7 +206,9 @@ class TrackedVehicle {
   /// Vehicle supply connected; null when the unit doesn't report it.
   final bool? externalPower;
 
-  /// Vehicle supply voltage, e.g. 12.8, when the unit measures it.
+  /// Vehicle supply voltage in volts (e.g. 12.8, or ~25 on 24 V trucks),
+  /// null without a reading. Shown raw: no Good/Low judgement, since the
+  /// fleet mixes 12 V and 24 V systems.
   final double? externalVoltage;
 
   /// Roadcast's own state: `In_Motion`, `Stop` or `Dormant`.
@@ -240,6 +259,7 @@ class TrackedVehicle {
     demo: demo,
     address: address,
     odometerKm: odometerKm,
+    odometerOverridden: odometerOverridden,
     todayKm: todayKm,
     fuelPct: fuelPct,
     driverName: driverName,
@@ -370,10 +390,14 @@ String formatStamp(DateTime? t, {bool seconds = true}) {
 }
 
 /// Where a vehicle is, in words: the demo area name, the backend's
-/// address, else coordinates.
+/// address, else the phone's own reverse-geocoded address. Coordinates
+/// show only until that lookup resolves (wrap the label in a
+/// `ListenableBuilder` on [geoAddress] so it redraws then).
 String placeLabel(TrackedVehicle v, LatLng? pos, String? area) {
   if (area != null) return area;
   if (v.address != null) return v.address!;
   if (pos == null) return 'No position reported yet';
+  final local = geoAddress.lookup(pos);
+  if (local != null) return local;
   return '${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
 }

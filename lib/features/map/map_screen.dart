@@ -54,6 +54,7 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     if (widget.active) _ticker.start();
     prefs.addListener(_onPrefs);
     markerIcons.addListener(_onPrefs);
+    _src.addListener(_onPrefs);
   }
 
   @override
@@ -67,13 +68,18 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   void dispose() {
     prefs.removeListener(_onPrefs);
     markerIcons.removeListener(_onPrefs);
+    _src.removeListener(_onPrefs);
     _ticker.dispose();
     super.dispose();
   }
 
   void _onPrefs() {
-    if (mounted) setState(() {});
+    if (mounted && widget.active) setState(() {});
   }
+
+  /// A glide was running on the previous tick (so one last paint lands the
+  /// markers exactly on their final spot).
+  bool _wasGliding = false;
 
   void _onTick(Duration elapsed) {
     if (!mounted) return;
@@ -87,6 +93,11 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       return;
     }
     _lastPaint = elapsed;
+    // Parked fleet: nothing moves between polls, so don't rebuild every
+    // marker 8×/s for nothing; the poll listener repaints on new data.
+    final gliding = _src.animating(fleetNow);
+    if (!gliding && !_wasGliding) return;
+    _wasGliding = gliding;
     setState(() {});
   }
 
@@ -103,7 +114,9 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
 
   void _flyTo(LatLng dest, double zoom) {
     _map?.animateCamera(
-      CameraUpdate.newCameraPosition(CameraPosition(target: dest.g, zoom: zoom)),
+      CameraUpdate.newCameraPosition(
+        CameraPosition(target: dest.g, zoom: zoom),
+      ),
       duration: const Duration(milliseconds: 700),
     );
   }
@@ -428,8 +441,7 @@ class MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
               anchor: const Offset(0.5, 0.5),
               zIndexInt: 3,
               consumeTapEvents: true,
-              onTap: () =>
-                  _flyTo(c, math.min(_zoom + 2, _clusterBelow + 0.6)),
+              onTap: () => _flyTo(c, math.min(_zoom + 2, _clusterBelow + 0.6)),
             );
           }(),
     };

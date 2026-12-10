@@ -10,6 +10,7 @@ import '../../core/widgets/truck_svg.dart';
 import '../../data/fleet.dart' show fleetNow;
 import '../../data/parking.dart';
 import '../../data/tracking/fleet_source.dart';
+import '../../data/tracking/geo_address.dart';
 import '../../data/tracking/tracked_vehicle.dart';
 import '../profile/profile_screen.dart';
 
@@ -595,7 +596,10 @@ class _ParkingPageState extends State<ParkingPage> {
                         color: p.mapBg,
                         child: AppGoogleMap(
                           key: ValueKey(sel!.id),
-                          initialCamera: CameraPosition(target: pos.g, zoom: 18),
+                          initialCamera: CameraPosition(
+                            target: pos.g,
+                            zoom: 18,
+                          ),
                           markers: {
                             if (markerIcons.truck(sel.status, 22)
                                 case final icon?)
@@ -668,13 +672,16 @@ class _ParkingPageState extends State<ParkingPage> {
                                               color: p.text,
                                             ),
                                           ),
-                                          Text(
-                                            placeLabel(v, f.pos, f.area),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              color: p.textSecondary,
+                                          ListenableBuilder(
+                                            listenable: geoAddress,
+                                            builder: (_, _) => Text(
+                                              placeLabel(v, f.pos, f.area),
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                color: p.textSecondary,
+                                              ),
                                             ),
                                           ),
                                         ],

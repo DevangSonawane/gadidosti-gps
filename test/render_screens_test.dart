@@ -133,15 +133,11 @@ void main() {
 
   final cases = <String, Widget Function()>{
     'dashboard': () => const HomeShell(),
-    'status': () => VehiclesScreen(
-      filter: ValueNotifier(FleetFilter.all),
-      onTrack: (_) {},
-    ),
+    'status': () =>
+        VehiclesScreen(filter: ValueNotifier(FleetFilter.all), onTrack: (_) {}),
     'live': () => MapScreen(active: false, onTrack: (_) {}),
-    'detail': () => VehicleDetailScreen(
-      id: fleetSource.vehicles[3].id,
-      onTrack: (_) {},
-    ),
+    'detail': () =>
+        VehicleDetailScreen(id: fleetSource.vehicles[3].id, onTrack: (_) {}),
     'playback': () => PlaybackScreen(vehicle: fleetSource.vehicles[0]),
     'immobilize': () => ImmobilizeScreen(vehicle: fleetSource.vehicles[0]),
     'travel': () => const TravelScreen(),

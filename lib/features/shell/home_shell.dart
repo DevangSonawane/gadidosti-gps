@@ -22,6 +22,7 @@ import '../announcements/announcements_screen.dart';
 import '../dashboard/dashboard_screen.dart';
 import '../expiry/expiry_screen.dart';
 import '../map/map_screen.dart';
+import '../mechanics/mechanics_screen.dart';
 import '../reports/distance_screen.dart';
 import '../reports/port_screen.dart';
 import '../reports/stoppage_screen.dart';
@@ -41,6 +42,7 @@ enum _Item {
   trip('Trip Summary', LucideIcons.route),
   stoppage('Stoppage Summary', LucideIcons.octagon),
   alert('Alert', LucideIcons.triangle_exclamation_point),
+  mechanics('Nearby Mechanics', LucideIcons.wrench),
   port('Digital Port Summary', LucideIcons.plug),
   distance('Distance Summary', LucideIcons.waypoints),
   expiry('Vehicle Expiry', LucideIcons.calendar_clock),
@@ -50,9 +52,13 @@ enum _Item {
   final String label;
   final IconData icon;
 
-  /// Alert, Distance Summary and Settings open as pushed pages with a back
-  /// arrow; the rest replace the shell's content.
-  bool get pushed => this == alert || this == distance || this == settings;
+  /// Alert, Nearby Mechanics, Distance Summary and Settings open as pushed
+  /// pages with a back arrow; the rest replace the shell's content.
+  bool get pushed =>
+      this == alert ||
+      this == mechanics ||
+      this == distance ||
+      this == settings;
 }
 
 /// App shell: a full-height menu behind the current screen, which shrinks
@@ -73,6 +79,7 @@ class _HomeShellState extends State<HomeShell>
   late _Item _page = _startItem;
   final _statusFilter = ValueNotifier(FleetFilter.all);
   final _mapKey = GlobalKey<MapScreenState>();
+  bool _mapBuilt = false;
 
   _Item get _startItem => switch (prefs.startScreen) {
     StartScreen.dashboard => _Item.dashboard,
@@ -149,6 +156,7 @@ class _HomeShellState extends State<HomeShell>
       _closeMenu();
       final page = switch (it) {
         _Item.alert => const AlertsScreen(),
+        _Item.mechanics => const MechanicsScreen(),
         _Item.distance => const DistanceScreen(),
         _ => const SettingsScreen(),
       };
@@ -185,6 +193,7 @@ class _HomeShellState extends State<HomeShell>
   Widget build(BuildContext context) {
     final p = context.pal;
     final other = _other();
+    if (_page == _Item.live) _mapBuilt = true;
     final mainIndex = switch (_page) {
       _Item.live => 1,
       _Item.status => 2,
@@ -198,12 +207,21 @@ class _HomeShellState extends State<HomeShell>
             index: mainIndex,
             children: [
               DashboardScreen(onOpen: _openStatus),
-              MapScreen(
-                key: _mapKey,
-                active: _page == _Item.live,
+              // The Google Map (a native view) is only created once Live
+              // Tracking is first opened, not at launch behind the dashboard.
+              if (_mapBuilt || _page == _Item.live)
+                MapScreen(
+                  key: _mapKey,
+                  active: _page == _Item.live,
+                  onTrack: _trackOnMap,
+                )
+              else
+                const SizedBox.shrink(),
+              VehiclesScreen(
+                filter: _statusFilter,
                 onTrack: _trackOnMap,
+                active: _page == _Item.status,
               ),
-              VehiclesScreen(filter: _statusFilter, onTrack: _trackOnMap),
             ],
           ),
         ),

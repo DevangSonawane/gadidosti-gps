@@ -17,6 +17,9 @@ export 'package:google_maps_flutter/google_maps_flutter.dart'
         CameraPosition,
         CameraUpdate,
         Cap,
+        Circle,
+        CircleId,
+        InfoWindow,
         GoogleMapController,
         JointType,
         Marker,
@@ -50,6 +53,7 @@ class AppGoogleMap extends StatelessWidget {
     required this.initialCamera,
     this.markers = const {},
     this.polylines = const {},
+    this.circles = const {},
     this.padding = EdgeInsets.zero,
     this.onMapCreated,
     this.onCameraMove,
@@ -62,6 +66,7 @@ class AppGoogleMap extends StatelessWidget {
   final gm.CameraPosition initialCamera;
   final Set<gm.Marker> markers;
   final Set<gm.Polyline> polylines;
+  final Set<gm.Circle> circles;
   final EdgeInsets padding;
   final ValueChanged<gm.GoogleMapController>? onMapCreated;
   final ValueChanged<gm.CameraPosition>? onCameraMove;
@@ -80,6 +85,7 @@ class AppGoogleMap extends StatelessWidget {
       style: dark && prefs.mapType == MapType.roadmap ? _nightStyle : null,
       markers: markers,
       polylines: polylines,
+      circles: circles,
       padding: padding,
       minMaxZoomPreference: gm.MinMaxZoomPreference(minZoom, maxZoom),
       rotateGesturesEnabled: false,
@@ -149,14 +155,20 @@ gm.CameraPosition fitCamera(
   final spanX = math.max(maxX - minX, 1e-9);
   final spanY = math.max(maxY - minY, 1e-9);
   final zoom = math
-      .min(math.log(availW / spanX) / math.ln2, math.log(availH / spanY) / math.ln2)
+      .min(
+        math.log(availW / spanX) / math.ln2,
+        math.log(availH / spanY) / math.ln2,
+      )
       .clamp(3.0, maxZoom);
   final scale = math.pow(2, zoom).toDouble();
   // Centre of the box, then shift by half the padding imbalance so the box
   // lands in the padded area.
   final cx = (minX + maxX) / 2 * scale - (pad.left - pad.right) / 2;
   final cy = (minY + maxY) / 2 * scale - (pad.top - pad.bottom) / 2;
-  return gm.CameraPosition(target: _unproject(Offset(cx, cy), zoom).g, zoom: zoom);
+  return gm.CameraPosition(
+    target: _unproject(Offset(cx, cy), zoom).g,
+    zoom: zoom,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +269,11 @@ class MarkerIcons extends ChangeNotifier {
   /// Red numbered stop pin; anchor (0.5, 1).
   gm.BitmapDescriptor? stopPin(int n) {
     return _get('stop:$n', const Size(30, 30), (c, s) async {
-      _icon(Icons.location_on, 30, const Color(0xFFE53935)).paint(c, Offset.zero);
+      _icon(
+        Icons.location_on,
+        30,
+        const Color(0xFFE53935),
+      ).paint(c, Offset.zero);
       final tp = _text('$n', 10.5, FontWeight.w700, Colors.white);
       tp.paint(c, Offset((30 - tp.width) / 2, 5));
     });
@@ -285,20 +301,19 @@ class MarkerIcons extends ChangeNotifier {
         maxLines: 1,
       )..layout();
 
-  static TextPainter _icon(IconData i, double size, Color color) =>
-      TextPainter(
-        text: TextSpan(
-          text: String.fromCharCode(i.codePoint),
-          style: TextStyle(
-            fontFamily: i.fontFamily,
-            package: i.fontPackage,
-            fontSize: size,
-            height: 1,
-            color: color,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+  static TextPainter _icon(IconData i, double size, Color color) => TextPainter(
+    text: TextSpan(
+      text: String.fromCharCode(i.codePoint),
+      style: TextStyle(
+        fontFamily: i.fontFamily,
+        package: i.fontPackage,
+        fontSize: size,
+        height: 1,
+        color: color,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout();
 }
 
 // Google's "Night" map style, used for Roadmap in the dark theme.

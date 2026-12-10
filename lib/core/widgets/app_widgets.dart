@@ -257,11 +257,7 @@ class _AppTextFieldState extends State<AppTextField> {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Container(
-                          width: 1,
-                          height: 18,
-                          color: p.divider,
-                        ),
+                        Container(width: 1, height: 18, color: p.divider),
                       ],
                     ),
                   ),

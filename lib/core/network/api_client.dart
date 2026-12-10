@@ -116,6 +116,22 @@ class ApiClient {
     ),
   );
 
+  /// `PATCH /api/tracking/devices/{imei}/odometer` with `{odometer}` (km):
+  /// corrects the lifetime odometer when the vendor's reading is wrong
+  /// (e.g. after a device swap). The device then reports
+  /// `odometerOverridden: true`.
+  Future<Map<String, dynamic>> setOdometer(
+    String token,
+    String imei,
+    double km,
+  ) => _send(
+    () => _dio.patch<Map<String, dynamic>>(
+      '/api/tracking/devices/${Uri.encodeComponent(imei)}/odometer',
+      data: {'odometer': km},
+      options: _auth(token),
+    ),
+  );
+
   // ─── History, reports & alerts (built from `gps_position_history`) ─────
 
   /// Any `GET` on the reporting surface, e.g.
@@ -150,7 +166,7 @@ class ApiClient {
     query: {'from': from, 'to': to, 'interval_sec': intervalSec},
   );
 
-  // ─── Immobilize (admin/staff; always 501 until the vendor relay is wired)
+  // ─── Immobilize (admin/staff; 501 while GPS_IMMOBILIZE_ENABLED is off)
 
   /// `POST /api/tracking/devices/{imei}/immobilize` with `{action: on|off}`.
   Future<Map<String, dynamic>> immobilize(

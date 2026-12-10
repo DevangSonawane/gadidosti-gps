@@ -109,8 +109,7 @@ class _PlaybackScreenState extends State<PlaybackScreen>
       }
     });
     // Follow the truck ~8×/s; the native map can't take a move per frame.
-    if (elapsed - _lastCam >= const Duration(milliseconds: 120) ||
-        !_playing) {
+    if (elapsed - _lastCam >= const Duration(milliseconds: 120) || !_playing) {
       _lastCam = elapsed;
       _shown = _point(d);
       _map?.animateCamera(
@@ -205,9 +204,10 @@ class _PlaybackScreenState extends State<PlaybackScreen>
                         color: p.mapBg,
                         child: AppGoogleMap(
                           initialCamera: CameraPosition(
-                            target: (widget.vehicle.position ??
-                                    const LatLng(19.1, 72.9))
-                                .g,
+                            target:
+                                (widget.vehicle.position ??
+                                        const LatLng(19.1, 72.9))
+                                    .g,
                             zoom: _zoom,
                           ),
                           polylines: {

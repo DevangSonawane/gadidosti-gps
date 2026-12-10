@@ -50,7 +50,15 @@ abstract class FleetSource extends ChangeNotifier {
   /// Link to a truck by registration ("" unlinks). Throws [ApiException].
   Future<TrackedVehicle> linkTruck(TrackedVehicle v, String registration);
 
+  /// Correct [v]'s lifetime odometer to [km]; returns the fresh device.
+  /// Throws [ApiException] (or [UnsupportedError] in the demo).
+  Future<TrackedVehicle?> setOdometer(TrackedVehicle v, double km);
+
   LiveFix fix(TrackedVehicle v, double now);
+
+  /// Whether any marker is mid-glide at [now]. Map screens redraw on every
+  /// tick only while this is true; otherwise they wait for the next poll.
+  bool animating(double now) => true;
 
   /// Recent path, oldest first, ending at the current drawn position.
   List<LatLng> trail(TrackedVehicle v, double now);
@@ -173,6 +181,15 @@ class LiveFleetSource extends FleetSource with WidgetsBindingObserver {
     _vehicles = list;
   }
 
+  @override
+  bool animating(double now) {
+    final span = pollInterval.inSeconds;
+    for (final m in _motion.values) {
+      if (now - m.at < span && m.from != m.to) return true;
+    }
+    return false;
+  }
+
   LatLng _lerp(_Motion m, double now) {
     final t = ((now - m.at) / pollInterval.inSeconds).clamp(0.0, 1.0);
     final e = Curves.easeInOut.transform(t);
@@ -251,6 +268,12 @@ class LiveFleetSource extends FleetSource with WidgetsBindingObserver {
     unawaited(refreshOne(updated).catchError((_) => null));
     return updated;
   }
+
+  @override
+  Future<TrackedVehicle?> setOdometer(TrackedVehicle v, double km) async {
+    await auth.authorized((t) => api.setOdometer(t, v.imei, km));
+    return refreshOne(v);
+  }
 }
 
 // ─── Demo (simulated fleet on real Mumbai roads) ─────────────────────────
@@ -318,6 +341,10 @@ class DemoFleetSource extends FleetSource {
     notifyListeners();
     return updated;
   }
+
+  @override
+  Future<TrackedVehicle?> setOdometer(TrackedVehicle v, double km) =>
+      throw UnsupportedError('Odometer correction isn’t available in the demo');
 
   @override
   LiveFix fix(TrackedVehicle v, double now) {
