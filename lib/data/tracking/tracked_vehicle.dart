@@ -41,6 +41,9 @@ class TrackedVehicle {
     this.vendorStatus,
     this.deviceTime,
     this.gpsValid,
+    this.nameOverridden = false,
+    this.phoneOverridden = false,
+    this.currentStop,
   });
 
   /// Parse one device object from the tracking API.
@@ -103,6 +106,9 @@ class TrackedVehicle {
       vendorStatus: _s(j['vehicle_status']),
       deviceTime: _t(j['deviceTime']),
       gpsValid: _b(j['valid']),
+      nameOverridden: x.boolean(['nameOverridden']) ?? false,
+      phoneOverridden: x.boolean(['phoneOverridden']) ?? false,
+      currentStop: CurrentStop.tryParse(j['currentStop']),
     );
   }
 
@@ -220,6 +226,16 @@ class TrackedVehicle {
   /// Whether the latest fix is a valid GPS fix.
   final bool? gpsValid;
 
+  /// An admin replaced the vendor's tracker name ([deviceName]) / SIM
+  /// number ([simPhone]) via `PATCH …/override`; the values here are
+  /// already the corrected ones.
+  final bool nameOverridden;
+  final bool phoneOverridden;
+
+  /// Where the vehicle is parked right now. Only the single-device
+  /// endpoints send it (never the fleet list), and only while idle.
+  final CurrentStop? currentStop;
+
   String get id => imei.isNotEmpty ? imei : (deviceId ?? deviceName);
 
   /// Primary label: the linked truck's number, else the tracker name.
@@ -235,16 +251,20 @@ class TrackedVehicle {
   TrackedVehicle copyWith({
     String? registration,
     bool clearRegistration = false,
+    String? deviceName,
+    String? simPhone,
+    bool? nameOverridden,
+    bool? phoneOverridden,
   }) => TrackedVehicle(
     deviceId: deviceId,
     imei: imei,
-    deviceName: deviceName,
+    deviceName: deviceName ?? this.deviceName,
     registration: clearRegistration
         ? null
         : (registration ?? this.registration),
     truckId: clearRegistration ? null : truckId,
     deviceType: deviceType,
-    simPhone: simPhone,
+    simPhone: simPhone ?? this.simPhone,
     rawStatus: rawStatus,
     speed: speed,
     course: course,
@@ -271,7 +291,43 @@ class TrackedVehicle {
     vendorStatus: vendorStatus,
     deviceTime: deviceTime,
     gpsValid: gpsValid,
+    nameOverridden: nameOverridden ?? this.nameOverridden,
+    phoneOverridden: phoneOverridden ?? this.phoneOverridden,
+    currentStop: currentStop,
   );
+}
+
+/// The backend's `currentStop`: where an idle vehicle is parked and since
+/// when. [since] is the start of the unbroken idle run the backend saw;
+/// [duration] is its honest length, which can be zero when the tracker
+/// keeps repeating a frozen fix time while parked, so don't read zero as
+/// "just stopped".
+class CurrentStop {
+  const CurrentStop({this.address, this.position, this.since, this.duration});
+
+  final String? address;
+  final LatLng? position;
+  final DateTime? since;
+  final Duration? duration;
+
+  static CurrentStop? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final lat = _d(raw['lat']), lng = _d(raw['lng']);
+    final secs = _d(raw['durationSec']);
+    final stop = CurrentStop(
+      address: _s(raw['address']),
+      position: lat != null && lng != null && !(lat == 0 && lng == 0)
+          ? LatLng(lat, lng)
+          : null,
+      since: _t(raw['since']),
+      duration: secs == null || secs < 0
+          ? null
+          : Duration(seconds: secs.round()),
+    );
+    return stop.address == null && stop.position == null && stop.since == null
+        ? null
+        : stop;
+  }
 }
 
 /// Extract the device list from any of the response shapes the backend uses.

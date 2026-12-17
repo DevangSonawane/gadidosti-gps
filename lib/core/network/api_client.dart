@@ -132,6 +132,23 @@ class ApiClient {
     ),
   );
 
+  /// `PATCH /api/tracking/devices/{imei}/override` with `{display_name,
+  /// display_phone}` (admin/staff): replaces the vendor's tracker name
+  /// and/or SIM number when it's wrong or badly formatted. Send only the
+  /// field(s) being corrected; the backend keeps the other as it was.
+  Future<Map<String, dynamic>> setDeviceOverride(
+    String token,
+    String imei, {
+    String? displayName,
+    String? displayPhone,
+  }) => _send(
+    () => _dio.patch<Map<String, dynamic>>(
+      '/api/tracking/devices/${Uri.encodeComponent(imei)}/override',
+      data: {'display_name': ?displayName, 'display_phone': ?displayPhone},
+      options: _auth(token),
+    ),
+  );
+
   // ─── History, reports & alerts (built from `gps_position_history`) ─────
 
   /// Any `GET` on the reporting surface, e.g.

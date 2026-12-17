@@ -69,6 +69,51 @@ void main() {
     expect(placeLabel(w, w.position, null), '28.77039, 76.77645');
   });
 
+  test('v4 device fields: current stop and name/phone override', () {
+    final v = TrackedVehicle.fromJson({
+      'deviceImei': '869727073796771',
+      'name': 'HR46H2596 Tipper',
+      'phone': '+91 98765 43210',
+      'nameOverridden': true,
+      'phoneOverridden': false,
+      'latitude': '28.770247',
+      'longitude': '76.776282',
+      'speed': 0,
+      'currentStop': {
+        'address': 'QQCG+2HX, Sampla, Haryana 124501, India',
+        'lat': 28.770247,
+        'lng': 76.776282,
+        'since': '2026-12-17T05:38:20.000Z',
+        'durationSec': 0,
+      },
+    });
+    expect(v.deviceName, 'HR46H2596 Tipper');
+    expect(v.simPhone, '+91 98765 43210');
+    expect(v.nameOverridden, isTrue);
+    expect(v.phoneOverridden, isFalse);
+    final stop = v.currentStop!;
+    expect(stop.address, 'QQCG+2HX, Sampla, Haryana 124501, India');
+    expect(stop.position!.latitude, 28.770247);
+    expect(stop.since, DateTime.utc(2026, 12, 17, 5, 38, 20));
+    // Frozen vendor fix time: an honest zero, not a missing stop.
+    expect(stop.duration, Duration.zero);
+
+    // Fleet list objects and moving vehicles carry no currentStop.
+    final w = TrackedVehicle.fromJson({
+      'deviceImei': '1',
+      'name': 'x',
+      'currentStop': null,
+    });
+    expect(w.currentStop, isNull);
+    expect(w.nameOverridden, isFalse);
+    expect(TrackedVehicle.fromJson({'currentStop': {}}).currentStop, isNull);
+
+    // copyWith keeps the stop and the override flags.
+    final c = v.copyWith(registration: 'HR46H2596');
+    expect(c.currentStop, same(stop));
+    expect(c.nameOverridden, isTrue);
+  });
+
   test('travel row reads snake_case and camelCase alike', () {
     for (final j in [
       {

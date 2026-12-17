@@ -14,7 +14,7 @@ import '../../core/widgets/app_widgets.dart' show mapsUri, openLink;
 import '../../core/widgets/gmap.dart';
 import '../../core/widgets/shell_widgets.dart';
 import '../../data/auth/auth_controller.dart';
-import '../../data/fleet.dart' show fleetNow;
+import '../../data/fleet.dart' show VehicleStatus, fleetNow;
 import '../../data/reports/reports.dart';
 import '../../data/tracking/fleet_filter.dart';
 import '../../data/tracking/fleet_source.dart';
@@ -94,6 +94,11 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
 
   TrackedVehicle get _v => _last = _src.byId(widget.id) ?? _last;
 
+  /// `currentStop` from the last single-device fetch. The 10 s fleet-list
+  /// poll replaces the vehicle with a copy that never carries it, so it's
+  /// kept here and re-fetched with the minute timer.
+  CurrentStop? _stop;
+
   @override
   void initState() {
     super.initState();
@@ -131,10 +136,10 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
       _refresh();
       _loadToday();
     });
-    _todayTimer = Timer.periodic(
-      const Duration(minutes: 1),
-      (_) => _loadToday(),
-    );
+    _todayTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      _loadToday();
+      _refresh();
+    });
   }
 
   @override
@@ -155,7 +160,10 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
 
   Future<void> _refresh() async {
     try {
-      await _src.refreshOne(_v);
+      final fresh = await _src.refreshOne(_v);
+      if (mounted && fresh != null) {
+        setState(() => _stop = fresh.currentStop);
+      }
     } on ApiException catch (_) {
       // Keep showing the last copy; the list poll will retry.
     }
@@ -488,6 +496,8 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
           ),
         ),
       ),
+      if (_stop != null && v.status != VehicleStatus.moving)
+        _StopBanner(stop: _stop!),
       row(
         Icons.location_on,
         ListenableBuilder(
@@ -687,6 +697,8 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen>
           ),
         ],
       ),
+      _TrackerRow(vehicle: v, onSaved: _refresh),
+      Divider(height: 1, indent: 18, endIndent: 18, color: p.divider),
       _LinkedTruckRow(vehicle: v),
       SizedBox(height: MediaQuery.paddingOf(context).bottom + 16),
     ];
@@ -1227,6 +1239,293 @@ class _OdometerSheetState extends State<_OdometerSheet> {
               labelText: 'Odometer',
               suffixText: 'km',
               errorText: _error,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 48,
+            child: FilledButton(
+              onPressed: _busy ? null : _save,
+              child: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Save'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "Stopped at <address> since <time>" — shown only while the vehicle is
+/// idle and the backend sent a `currentStop`.
+class _StopBanner extends StatelessWidget {
+  const _StopBanner({required this.stop});
+
+  final CurrentStop stop;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final pos = stop.position;
+    final where =
+        stop.address ??
+        (pos == null
+            ? null
+            : geoAddress.lookup(pos) ??
+                  '${pos.latitude.toStringAsFixed(5)}, '
+                      '${pos.longitude.toStringAsFixed(5)}');
+    final d = stop.duration;
+    // A zero duration means the tracker froze its fix time while parked,
+    // not that it just stopped: show the time only, never "0m".
+    final forText = d == null || d.inMinutes < 1 ? null : _dur(d);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: AppPalette.stop.withValues(alpha: p.isDark ? 0.18 : 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppPalette.stop.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.local_parking, size: 20, color: AppPalette.stop),
+          const SizedBox(width: 10),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: geoAddress,
+              builder: (_, _) => Text.rich(
+                TextSpan(
+                  style: TextStyle(fontSize: 13.5, height: 1.35, color: p.text),
+                  children: [
+                    const TextSpan(
+                      text: 'Stopped',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    if (where != null) ...[
+                      const TextSpan(text: ' at '),
+                      TextSpan(
+                        text: where,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                    if (stop.since != null)
+                      TextSpan(text: ' since ${formatDateTime(stop.since)}'),
+                    if (forText != null) TextSpan(text: ' ($forText)'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _dur(Duration d) {
+    final m = d.inMinutes;
+    if (m < 60) return '${m}m';
+    final h = m ~/ 60;
+    if (h < 24) return m % 60 == 0 ? '${h}h' : '${h}h ${m % 60}m';
+    return '${h ~/ 24}d ${h % 24}h';
+  }
+}
+
+/// The tracker's own name and SIM number, with an Edit link for
+/// admin/staff to correct them (`PATCH …/override`) when the vendor's
+/// value is wrong or badly formatted.
+class _TrackerRow extends StatelessWidget {
+  const _TrackerRow({required this.vehicle, required this.onSaved});
+
+  final TrackedVehicle vehicle;
+  final VoidCallback onSaved;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final v = vehicle;
+    final editable = auth.user?.canLinkTrucks ?? false;
+    final corrected = v.nameOverridden || v.phoneOverridden;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 6, 12),
+      child: Row(
+        children: [
+          Icon(LucideIcons.radio_tower, size: 22, color: p.text),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  corrected ? 'Tracker (corrected)' : 'Tracker',
+                  style: TextStyle(fontSize: 13, color: p.textSecondary),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  v.deviceName.isEmpty ? '--' : v.deviceName,
+                  style: TextStyle(fontSize: 15.5, color: p.text),
+                ),
+                if (v.simPhone != null)
+                  Text(
+                    v.simPhone!,
+                    style: TextStyle(fontSize: 13, color: p.textSecondary),
+                  ),
+              ],
+            ),
+          ),
+          if (editable)
+            TextButton(
+              onPressed: () async {
+                final saved = await showModalBottomSheet<bool>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => _TrackerSheet(vehicle: v),
+                );
+                if (saved == true) onSaved();
+              },
+              child: Text('Edit', style: TextStyle(color: p.action)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Display Name / Phone Number correction, pre-filled with the current
+/// values. Only a field that's been changed is sent, so fixing the name
+/// leaves an earlier phone correction alone (and vice versa).
+class _TrackerSheet extends StatefulWidget {
+  const _TrackerSheet({required this.vehicle});
+
+  final TrackedVehicle vehicle;
+
+  @override
+  State<_TrackerSheet> createState() => _TrackerSheetState();
+}
+
+class _TrackerSheetState extends State<_TrackerSheet> {
+  late final _name = TextEditingController(text: widget.vehicle.deviceName);
+  late final _phone = TextEditingController(
+    text: widget.vehicle.simPhone ?? '',
+  );
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final v = widget.vehicle;
+    final name = _name.text.trim();
+    final phone = _phone.text.trim();
+    final newName = name.isNotEmpty && name != v.deviceName ? name : null;
+    final newPhone = phone.isNotEmpty && phone != (v.simPhone ?? '')
+        ? phone
+        : null;
+    if (newName == null && newPhone == null) {
+      setState(() => _error = 'Change the name or the phone number first.');
+      return;
+    }
+    if (newPhone != null && phone.replaceAll(RegExp(r'\D'), '').length < 6) {
+      setState(() => _error = 'Enter a valid phone number.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await fleetSource.setDeviceOverride(v, name: newName, phone: newPhone);
+      if (mounted) {
+        Navigator.of(context).pop(true);
+        toast(context, 'Tracker details updated');
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.isForbidden
+            ? 'Your account can’t edit tracker details. Ask an admin.'
+            : e.message;
+      });
+    } on UnsupportedError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final v = widget.vehicle;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom +
+            MediaQuery.paddingOf(context).bottom +
+            16,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 16),
+          Text(
+            'Edit tracker details',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: p.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'IMEI ${v.imei} · use this when the GPS vendor’s name or phone '
+            'is wrong. Change only the one you need to fix.',
+            style: TextStyle(fontSize: 13.5, color: p.textSecondary),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _name,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            style: TextStyle(fontSize: 16, color: p.text),
+            decoration: const InputDecoration(
+              labelText: 'Display Name',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9+\- ]')),
+            ],
+            onSubmitted: (_) => _save(),
+            style: TextStyle(fontSize: 16, color: p.text),
+            decoration: InputDecoration(
+              labelText: 'Phone Number',
+              errorText: _error,
+              errorMaxLines: 2,
               border: const OutlineInputBorder(),
             ),
           ),

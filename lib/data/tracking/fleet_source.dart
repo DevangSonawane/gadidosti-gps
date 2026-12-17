@@ -54,6 +54,15 @@ abstract class FleetSource extends ChangeNotifier {
   /// Throws [ApiException] (or [UnsupportedError] in the demo).
   Future<TrackedVehicle?> setOdometer(TrackedVehicle v, double km);
 
+  /// Correct [v]'s tracker name and/or SIM number (null leaves a field as
+  /// it is); returns the fresh device. Throws [ApiException] (or
+  /// [UnsupportedError] in the demo).
+  Future<TrackedVehicle?> setDeviceOverride(
+    TrackedVehicle v, {
+    String? name,
+    String? phone,
+  });
+
   LiveFix fix(TrackedVehicle v, double now);
 
   /// Whether any marker is mid-glide at [now]. Map screens redraw on every
@@ -274,6 +283,23 @@ class LiveFleetSource extends FleetSource with WidgetsBindingObserver {
     await auth.authorized((t) => api.setOdometer(t, v.imei, km));
     return refreshOne(v);
   }
+
+  @override
+  Future<TrackedVehicle?> setDeviceOverride(
+    TrackedVehicle v, {
+    String? name,
+    String? phone,
+  }) async {
+    await auth.authorized(
+      (t) => api.setDeviceOverride(
+        t,
+        v.imei,
+        displayName: name,
+        displayPhone: phone,
+      ),
+    );
+    return refreshOne(v);
+  }
 }
 
 // ─── Demo (simulated fleet on real Mumbai roads) ─────────────────────────
@@ -345,6 +371,15 @@ class DemoFleetSource extends FleetSource {
   @override
   Future<TrackedVehicle?> setOdometer(TrackedVehicle v, double km) =>
       throw UnsupportedError('Odometer correction isn’t available in the demo');
+
+  @override
+  Future<TrackedVehicle?> setDeviceOverride(
+    TrackedVehicle v, {
+    String? name,
+    String? phone,
+  }) => throw UnsupportedError(
+    'Name and phone correction isn’t available in the demo',
+  );
 
   @override
   LiveFix fix(TrackedVehicle v, double now) {
